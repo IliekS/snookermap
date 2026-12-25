@@ -80,6 +80,8 @@
   function makeCamera(f, R, t, width, height) {
     const cx = width / 2, cy = height / 2;
     const depth = (x, y, z) => R[6] * x + R[7] * y + R[8] * z + t[2];
+    const [ox, oy, oz] = [0, 1, 2].map(i => -(R[i] * t[0] + R[3 + i] * t[1] + R[6 + i] * t[2]));
+    const [r0, r1, r2, r3, r4, r5, r6, r7, r8] = R;
     return {
       f, R, t, width, height, depth,
       project(x, y, z) {
@@ -91,11 +93,8 @@
       },
       // Where the ray through a pixel meets the horizontal plane at height z.
       unproject(u, v, z) {
-        const d = [(u - cx) / f, (v - cy) / f, 1];
-        const dir = [0, 1, 2].map(i => R[i] * d[0] + R[3 + i] * d[1] + R[6 + i] * d[2]);
-        const o = [0, 1, 2].map(i => -(R[i] * t[0] + R[3 + i] * t[1] + R[6 + i] * t[2]));
-        const k = (z - o[2]) / dir[2];
-        return [o[0] + k * dir[0], o[1] + k * dir[1]];
+        const a = (u - cx) / f, b = (v - cy) / f, k = (z - oz) / (r2 * a + r5 * b + r8);
+        return [ox + k * (r0 * a + r3 * b + r6), oy + k * (r1 * a + r4 * b + r7)];
       },
       ballRadius(x, y) { return f * TABLE.R / depth(x, y, TABLE.R); },
     };

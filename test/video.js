@@ -65,4 +65,25 @@ check(corners.every(c => c[1]), `all ${names.length} main camera stills are acce
   const h = S.createWatcher(moved); h.look(b); r = h.look(b);
   check(r.main && r.byHand && r.table.balls.length === 8, `corners set by hand from the start: ${r.table.balls.length} balls`);
 }
+
+// Quick looks, which only follow what changed, must agree with looking at everything.
+{
+  const pic = still('wuhanfinal-a'), { width, height } = pic, cam = S.calibrate(S.findTable(pic), width, height), memory = {};
+  const first = S.detect(pic, cam, memory), blue = first.balls.find(b => b.colour === 'blue');
+  let r = S.detect(pic, cam, memory);
+  check(!r.full && r.changed === 0 && r.balls.length === first.balls.length, 'an unchanged picture needs no work');
+  // Slide the blue 300 mm towards baulk, and paint cloth where it was.
+  const [u, v] = cam.project(blue.x, blue.y, R), [u2, v2] = cam.project(blue.x, blue.y + 300, R), q = Math.ceil(cam.ballRadius(blue.x, blue.y) * 1.6), next = { width, height, data: pic.data.slice() };
+  const at = (x, y) => 4 * (Math.round(y) * width + Math.round(x));
+  for (let y = -q; y <= q; y++) for (let x = -q; x <= q; x++) for (let c = 0; c < 3; c++) {
+    next.data[at(u2 + x, v2 + y) + c] = pic.data[at(u + x, v + y) + c];
+    next.data[at(u + x, v + y) + c] = pic.data[at(u + x + 3 * q, v + y) + c];
+  }
+  const t = performance.now(); r = S.detect(next, cam, memory); const ms = performance.now() - t, all = S.detect(next, cam);
+  const b1 = r.balls.find(b => b.colour === 'blue'), b2 = all.balls.find(b => b.colour === 'blue');
+  check(!r.full && b1 && b2 && Math.hypot(b1.x - b2.x, b1.y - b2.y) < 5 && b1.y > blue.y + 200, `a moved ball is followed by a quick look (${ms.toFixed(0)} ms)`);
+  check(r.balls.length === first.balls.length, 'and the other balls stay as they were');
+  const dim = { width, height, data: pic.data.map((x, i) => i % 4 === 3 ? x : x * 0.8) };
+  check(S.detect(dim, cam, memory).full, 'a change of lighting makes it look at everything again');
+}
 process.exitCode = failed ? 1 : 0;

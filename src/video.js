@@ -4,7 +4,8 @@
 (function () {
   'use strict';
   const $ = id => document.getElementById(id), app = window.SnookermapApp;
-  const PAUSE = 250, WIDTH = 1280;
+  const PAUSE = 30, WIDTH = 1280;     // ms between looks; widest picture used
+  const STILL = 2000;   // ms without any change before a picture counts as paused
   const HOW = 'Pause on the main camera view, then drag the four corners to where the cushion edges meet.';
   const CUT = 30;       // average brightness change (0-255) that means another camera
   let stream = null, worker = null, session = 0, embedError = false, captionsOff = false;
@@ -56,7 +57,7 @@
     const mine = ++session;
     let s;
     try {
-      s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 10, cursor: 'never' }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude' });
+      s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15, cursor: 'never' }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude' });
     } catch (e) {
       $('map').hidden = false;
       return app.say(e.name === 'NotAllowedError' ? 'The 2D table needs permission to see this tab. Choose Map the table, then Allow.' : 'The browser could not share this tab: ' + e.message);
@@ -106,15 +107,15 @@
       if (!v.videoWidth || v.videoWidth < 200) return setTimeout(grab, PAUSE);
       // Nothing new to learn from a paused picture.
       const now = glance();
-      still = before && differ(now, before) < 0.15 ? still + 1 : 0;
-      before = now;
-      if (still > 3) return setTimeout(grab, PAUSE);
+      const time = performance.now();
+      if (!before || differ(now, before) >= 0.15) { before = now; still = time; }
+      if (time - still > STILL) return setTimeout(grab, PAUSE);
       const k = Math.min(1, WIDTH / v.videoWidth), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
       g.drawImage(v, 0, 0, w, h);
       asked = now;
       const pixels = g.getImageData(0, 0, w, h).data.buffer;
-      worker.postMessage({ id: ++id, pixels, width: w, height: h }, [pixels]);
+      worker.postMessage({ id: ++id, time, pixels, width: w, height: h }, [pixels]);
     };
     worker.onmessage = ({ data }) => {
       if (!active()) return;

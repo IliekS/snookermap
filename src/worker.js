@@ -7,6 +7,6 @@ onmessage = ({ data }) => {
   if ('corners' in data) { rev = data.rev; watcher.setCorners(data.corners); return; }
   const t = performance.now(), img = { data: new Uint8ClampedArray(data.pixels), width: data.width, height: data.height };
   let result;
-  try { result = watcher.look(img); } catch (e) { result = { failed: String(e) }; }
+  try { result = watcher.look(img, data.time); } catch (e) { result = { failed: String(e) }; }
   postMessage({ ...result, id: data.id, rev, ms: Math.round(performance.now() - t) });
 };

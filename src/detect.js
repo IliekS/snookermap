@@ -231,46 +231,60 @@
   }
 
   // Smooth model of the empty cloth colour, so uneven lighting is not mistaken for balls.
+  // Returns { hue, coef }: coef[c] holds six weights for 1, x, y, xx, xy, yy.
+  const GRID = 60 * 110;
   function fitCloth(img, cam) {
     const { data, width, height } = img, { W, L } = TABLE;
-    const pts = [];
-    for (let j = 0; j < 110; j++) for (let i = 0; i < 60; i++) {
-      const x = W * (i + 0.5) / 60, y = L * (j + 0.5) / 110;
-      const [u, v] = cam.project(x, y, 0).map(Math.round);
-      if (u < 0 || v < 0 || u >= width || v >= height) continue;
-      const k = 4 * (v * width + u);
-      pts.push({ x: x / W - 0.5, y: y / L - 0.5, c: [data[k], data[k + 1], data[k + 2]] });
-    }
-    const basis = (x, y) => [1, x, y, x * x, x * y, y * y];
+    const px = new Float64Array(GRID), py = new Float64Array(GRID), pr = new Float64Array(GRID), pg = new Float64Array(GRID), pb = new Float64Array(GRID), ph = new Float64Array(GRID), res = new Float64Array(GRID);
     const hist = new Float64Array(400);
-    for (const p of pts) { const [h, s] = hsv(...p.c); p.h = h; if (s > 0.2 && h > 70 && h < 205) hist[h | 0]++; }
+    let n = 0;
+    for (let j = 0; j < 110; j++) for (let i = 0; i < 60; i++) {
+      const x = W * (i + 0.5) / 60, y = L * (j + 0.5) / 110, at = cam.project(x, y, 0), u = Math.round(at[0]), v = Math.round(at[1]);
+      if (u < 0 || v < 0 || u >= width || v >= height) continue;
+      const k = 4 * (v * width + u), q = hsv(data[k], data[k + 1], data[k + 2]);
+      px[n] = x / W - 0.5; py[n] = y / L - 0.5; pr[n] = data[k]; pg[n] = data[k + 1]; pb[n] = data[k + 2]; ph[n] = q[0]; n++;
+      if (q[1] > 0.2 && q[0] > 70 && q[0] < 205) hist[q[0] | 0]++;
+    }
     let hue = 140, top = 0;
-    for (let h = 70; h < 205; h++) { let n = 0; for (let k = -5; k <= 5; k++) n += hist[h + k]; if (n > top) { top = n; hue = h; } }
-    if (top < pts.length * 0.15) return null;
-    let use = pts.filter(p => Math.abs(p.h - hue) < 14), coef = null;
+    for (let h = 70; h < 205; h++) { let sum = 0; for (let k = -5; k <= 5; k++) sum += hist[h + k]; if (sum > top) { top = sum; hue = h; } }
+    if (top < n * 0.15) return null;
+    const use = new Uint8Array(n);
+    let used = 0, coef = null;
+    for (let i = 0; i < n; i++) if (Math.abs(ph[i] - hue) < 14) { use[i] = 1; used++; }
     for (let it = 0; it < 6; it++) {
-      if (use.length < 60) return coef && { hue, at };
-      const A = Array.from({ length: 6 }, () => new Array(6).fill(0)), B = [0, 1, 2].map(() => new Array(6).fill(0));
-      for (const p of use) {
-        const q = basis(p.x, p.y);
-        for (let a = 0; a < 6; a++) {
-          for (let b = 0; b < 6; b++) A[a][b] += q[a] * q[b];
-          for (let c = 0; c < 3; c++) B[c][a] += q[a] * p.c[c];
+      if (used < 60) return coef && { hue, coef };
+      // Sums of x^a y^b are all the normal equations need.
+      const m = new Float64Array(15), t = [new Float64Array(6), new Float64Array(6), new Float64Array(6)];
+      for (let i = 0; i < n; i++) {
+        if (!use[i]) continue;
+        const x = px[i], y = py[i], xx = x * x, xy = x * y, yy = y * y;
+        m[0]++; m[1] += x; m[2] += y; m[3] += xx; m[4] += xy; m[5] += yy; m[6] += xx * x; m[7] += xx * y; m[8] += x * yy; m[9] += yy * y;
+        m[10] += xx * xx; m[11] += xx * xy; m[12] += xx * yy; m[13] += xy * yy; m[14] += yy * yy;
+        for (let c = 0; c < 3; c++) {
+          const q = c === 0 ? pr[i] : c === 1 ? pg[i] : pb[i], o = t[c];
+          o[0] += q; o[1] += x * q; o[2] += y * q; o[3] += xx * q; o[4] += xy * q; o[5] += yy * q;
         }
       }
-      const next = B.map(b => S.solve(A, b));
+      const A = [[0, 1, 2, 3, 4, 5], [1, 3, 4, 6, 7, 8], [2, 4, 5, 7, 8, 9], [3, 6, 7, 10, 11, 12], [4, 7, 8, 11, 12, 13], [5, 8, 9, 12, 13, 14]].map(r => r.map(k => m[k]));
+      const next = t.map(b => S.solve(A, [...b]));
       if (next.some(c => !c)) return null;
       coef = next;
-      const res = p => { const m = at(p.x, p.y); return Math.hypot(p.c[0] - m[0], p.c[1] - m[1], p.c[2] - m[2]); };
-      const all = pts.filter(p => Math.abs(p.h - hue) < 25).map(p => [res(p), p]).sort((a, b) => a[0] - b[0]);
-      const cut = Math.max(6, 2.5 * all[all.length >> 1][0]);
-      use = all.filter(a => a[0] < cut).map(a => a[1]);
+      const near = [];
+      for (let i = 0; i < n; i++) {
+        if (Math.abs(ph[i] - hue) >= 25) { res[i] = Infinity; continue; }
+        const x = px[i], y = py[i];
+        let sum = 0;
+        for (let c = 0; c < 3; c++) {
+          const k = coef[c], d = (c === 0 ? pr[i] : c === 1 ? pg[i] : pb[i]) - (k[0] + k[1] * x + k[2] * y + k[3] * x * x + k[4] * x * y + k[5] * y * y);
+          sum += d * d;
+        }
+        near.push(res[i] = Math.sqrt(sum));
+      }
+      const sorted = Float64Array.from(near).sort(), cut = Math.max(6, 2.5 * sorted[sorted.length >> 1]);
+      used = 0;
+      for (let i = 0; i < n; i++) used += use[i] = res[i] < cut ? 1 : 0;
     }
-    return { hue, at };
-    function at(x, y) {
-      const q = basis(x, y);
-      return coef.map(c => c.reduce((s, v, i) => s + v * q[i], 0));
-    }
+    return { hue, coef };
   }
 
   // How well a pixel fits each ball colour, 0..1. v is brightness relative to the
@@ -306,71 +320,147 @@
     for (const r of [1.8, 2.1]) if (r * y < 0.4) FAR.push([r * x, r * y]);   // beyond the blurred edge
   }
 
-  function detect(img, cam) {
-    const { data, width, height } = img, { W, L, R } = TABLE;
-    const cloth = fitCloth(img, cam);
-    if (!cloth) return { balls: [], error: 'Could not find green cloth inside the corners.' };
+  const DN = DISC.length, DX = Float64Array.from(DISC, p => p[0]), DY = Float64Array.from(DISC, p => p[1]);
 
+  // What only depends on the camera: kept, because a match is filmed by one fixed camera.
+  const views = new WeakMap();
+  function viewOf(cam, width, height) {
+    let g = views.get(cam);
+    if (g) return g;
+    const { W, L, R, NOSE } = TABLE;
     // Work only on the part of the image that can contain balls.
     const outline = [[0, 0], [W, 0], [W, L], [0, L]].flatMap(([x, y]) => [cam.project(x, y, 0), cam.project(x, y, 2 * R)]);
     const pad = 12;
     const x0 = Math.max(0, Math.floor(Math.min(...outline.map(p => p[0])) - pad)), x1 = Math.min(width, Math.ceil(Math.max(...outline.map(p => p[0])) + pad));
     const y0 = Math.max(0, Math.floor(Math.min(...outline.map(p => p[1])) - pad)), y1 = Math.min(height, Math.ceil(Math.max(...outline.map(p => p[1])) + pad));
     const w = x1 - x0, h = y1 - y0;
+    g = { x0, y0, w, h };
+    if (w >= 40 && h >= 40) {
+      const n = w * h, lip = g.lip = new Uint8Array(n), bx = g.bx = new Float64Array(n), by = g.by = new Float64Array(n);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, [tx, ty] = cam.unproject(x + x0 + 0.5, y + y0 + 0.5, 0);
+        // The near cushion stands in front of balls that touch it and hides their lower part.
+        lip[i] = cam.unproject(x + x0 + 0.5, y + y0 + 0.5, NOSE)[1] < 4 ? 1 : 0;
+        bx[i] = Math.min(0.55, Math.max(-0.55, tx / W - 0.5)); by[i] = Math.min(0.55, Math.max(-0.55, ty / L - 0.5));
+      }
+      // Working space, used again for every picture.
+      g.fit = {};
+      for (const c of [...COLOURS, 'red']) g.fit[c] = new Float32Array(n);
+      for (const k of ['glare', 'solid', 'dark', 'bright', 'raw', 'core', 'red', 'seen', 'cover']) g[k] = new Uint8Array(n);
+      for (const k of ['under', 'luma', 'shine', 'owner']) g[k] = new Float32Array(n);
+      g.bulk = new Int32Array(n); g.darkBulk = new Int32Array(n); g.queue = new Int32Array(n);
+    }
+    views.set(cam, g);
+    return g;
+  }
+
+  // What has changed since the last look: a mask of small blocks, or null if so much
+  // has that everything should be looked at again.
+  const BLOCK = 4, NOISE = 7;     // video compression alone changes a block by less than NOISE
+  function changes(img, view, memory) {
+    const { x0, y0, w, h } = view, { data, width } = img, old = memory.pixels, bw = Math.ceil(w / BLOCK), bh = Math.ceil(h / BLOCK), dirty = new Uint8Array(bw * bh);
+    let count = 0, tint = 0;
+    for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+      let sum = 0, n = 0, signed = 0;
+      for (let y = by * BLOCK, ye = Math.min(h, y + BLOCK); y < ye; y++) for (let x = bx * BLOCK, xe = Math.min(w, x + BLOCK); x < xe; x++) {
+        const k = 4 * ((y + y0) * width + x + x0), o = 4 * (y * w + x);
+        sum += Math.abs(data[k] - old[o]) + Math.abs(data[k + 1] - old[o + 1]) + Math.abs(data[k + 2] - old[o + 2]); n += 3;
+        signed += data[k + 1] - old[o + 1];
+      }
+      if (sum > NOISE * n) { dirty[by * bw + bx] = 1; count++; }
+      tint += Math.max(-20, Math.min(20, 3 * signed / n));
+    }
+    // The lighting as a whole changed (a fade, say), so the cloth colour must be learned again.
+    if (Math.abs(tint) > 2.5 * bw * bh) return null;
+    return count > 0.35 * bw * bh ? null : { dirty, bw, bh, count };
+  }
+  function widen({ dirty, bw, bh }, by) {
+    const out = new Uint8Array(bw * bh);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+      if (!dirty[y * bw + x]) continue;
+      for (let v = Math.max(0, y - by); v <= Math.min(bh - 1, y + by); v++) for (let u = Math.max(0, x - by); u <= Math.min(bw - 1, x + by); u++) out[v * bw + u] = 1;
+    }
+    return out;
+  }
+
+  // memory: an object kept between looks at one video. With it, only the parts of the
+  // picture that changed are looked at; set memory.pixels to null to look at everything.
+  function detect(img, cam, memory) {
+    const { data, width, height } = img, { W, L, R } = TABLE;
+    const seenBefore = memory && memory.pixels && memory.view === viewOf(cam, width, height) ? changes(img, memory.view, memory) : null;
+    if (seenBefore && !seenBefore.count) return { ...memory.result, full: false, changed: 0 };
+    const quick = !!seenBefore;
+    const cloth = quick ? memory.cloth : fitCloth(img, cam);
+    if (!cloth) return { balls: [], error: 'Could not find green cloth inside the corners.' };
+
+    const view = viewOf(cam, width, height), { x0, y0, w, h } = view;
     if (w < 40 || h < 40) return { balls: [], error: 'The table is too small in this image.' };
 
     // Typical red in this picture.
     const redHues = [];
-    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
-      const k = 4 * (y * width + x), [ph, s, max] = hsv(data[k], data[k + 1], data[k + 2]), t = turn(ph);
-      if (s < 0.72 || t < -25 || t > 24 || max < 70) continue;
-      const [tx, ty] = cam.unproject(x + 0.5, y + 0.5, 0);
+    if (!quick) for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+      const k = 4 * ((y + y0) * width + x + x0), r = data[k];
+      if (r < 70 || r < data[k + 1] || r < data[k + 2]) continue;
+      const [ph, s] = hsv(r, data[k + 1], data[k + 2]), t = turn(ph);
+      if (s < 0.72 || t < -25 || t > 24) continue;
+      const [tx, ty] = cam.unproject(x + x0 + 0.5, y + y0 + 0.5, 0);
       if (tx > 0 && tx < W && ty > 0 && ty < L) redHues.push(t);
     }
     redHues.sort((a, b) => a - b);
-    const redHue = redHues.length > 40 ? redHues[redHues.length >> 1] : 5;
+    const redHue = quick ? memory.redHue : redHues.length > 40 ? redHues[redHues.length >> 1] : 5;
 
-    const fit = {};
-    for (const c of [...COLOURS, 'red']) fit[c] = new Float32Array(w * h);
-    const plain = new Uint8Array(w * h), lip = new Uint8Array(w * h), glare = new Uint8Array(w * h), solid = new Uint8Array(w * h), under = new Float32Array(w * h), dark = new Uint8Array(w * h), bright = new Uint8Array(w * h), luma = new Float32Array(w * h), shine = new Float32Array(w * h);
+    const { fit, lip, glare, solid, under, dark, bright, luma, shine } = view, plain = quick ? memory.plain : new Uint8Array(w * h);
+    const maps8 = [...COLOURS, 'red'].map(c => fit[c]);
+    if (!quick) for (const a of [...maps8, glare, solid, bright]) a.fill(0);
+    // redo: pixels to read again. fresh: places where a ball may have appeared.
+    const bw = Math.ceil(w / BLOCK), size0 = cam.ballRadius(W / 2, 0);
+    const redo = quick && widen(seenBefore, 2), fresh = quick && widen(seenBefore, Math.ceil(size0 / BLOCK) + 1);
+    const isFresh = (x, y) => !quick || fresh[((y / BLOCK) | 0) * bw + ((x / BLOCK) | 0)];
+    const glints = [];
+    const { bx, by } = view, [cr, cg, cb] = cloth.coef;
+    const [r0, r1, r2, r3, r4, r5] = cr, [g0, g1, g2, g3, g4, g5] = cg, [b0, b1, b2, b3, b4, b5] = cb;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = y * w + x, k = 4 * ((y + y0) * width + x + x0);
-      // The near cushion stands in front of balls that touch it and hides their lower part.
-      lip[i] = cam.unproject(x + x0 + 0.5, y + y0 + 0.5, TABLE.NOSE)[1] < 4 ? 1 : 0;
-      const r = data[k], g = data[k + 1], b = data[k + 2];
-      const [tx, ty] = cam.unproject(x + x0 + 0.5, y + y0 + 0.5, 0);
-      const bg = cloth.at(Math.min(0.55, Math.max(-0.55, tx / W - 0.5)), Math.min(0.55, Math.max(-0.55, ty / L - 0.5)));
-      const ref = Math.max(20, bg[0], bg[1], bg[2]);
-      const [ph, s, max] = hsv(r, g, b), v = max / ref, clothHueAt = hsv(bg[0], bg[1], bg[2])[0];
+      const i = y * w + x;
+      if (quick) {
+        if (!redo[(y >> 2) * bw + (x >> 2)]) { x |= 3; continue; }
+        plain[i] = glare[i] = solid[i] = bright[i] = 0;
+        for (let c = 0; c < 8; c++) maps8[c][i] = 0;
+      }
+      const k = 4 * ((y + y0) * width + x + x0);
+      const r = data[k], g = data[k + 1], b = data[k + 2], p = bx[i], q = by[i], pp = p * p, pq = p * q, qq = q * q;
+      const cr = r0 + r1 * p + r2 * q + r3 * pp + r4 * pq + r5 * qq, cg = g0 + g1 * p + g2 * q + g3 * pp + g4 * pq + g5 * qq, cb = b0 + b1 * p + b2 * q + b3 * pp + b4 * pq + b5 * qq;
+      const ref = Math.max(20, cr, cg, cb), max = Math.max(r, g, b), v = max / ref;
       luma[i] = (0.3 * r + 0.59 * g + 0.11 * b) / ref;
       // Cloth and coloured balls all have one weak channel; a reflection has none.
       shine[i] = Math.min(1.6, Math.min(r, g, b) / ref);
       // Colour difference from cloth after matching brightness, so shadows score near zero.
-      const sum = Math.max(1, r + g + b), bs = Math.max(1, bg[0] + bg[1] + bg[2]);
-      const diff = Math.hypot(r / sum - bg[0] / bs, g / sum - bg[1] / bs, b / sum - bg[2] / bs) * 2 * ramp(max, 15, 40);
+      const sum = Math.max(1, r + g + b), bs = Math.max(1, cr + cg + cb), dr = r / sum - cr / bs, dg = g / sum - cg / bs, db = b / sum - cb / bs;
+      const diff = Math.sqrt(dr * dr + dg * dg + db * db) * 2 * ramp(max, 15, 40);
       // What may appear on a shaded underside: anything but normally lit cloth.
       under[i] = Math.max(ramp(v, 0.8, 0.55), ramp(diff, 0.06, 0.16)) * 0.9;
       dark[i] = v < 0.42 ? 1 : 0;
       if (diff < 0.04 && v > 0.42) { plain[i] = 1; continue; }
+      const [ph, s] = hsv(r, g, b);
       solid[i] = diff >= 0.15 || v < 0.2 ? 1 : 0; bright[i] = v > 0.9 ? 1 : 0;
-      glare[i] = s < 0.6 && v > 1 && shine[i] > 0.55 ? 1 : 0;
-      const hue = turn(ph), shift = ph - clothHueAt;
-      for (const c in fit) fit[c][i] = FIT[c](c === 'green' || c === 'blue' ? ph : hue, s, v, shift, redHue);
+      if (s < 0.6 && v > 1 && shine[i] > 0.55) { glare[i] = 1; glints.push(i); }
+      const hue = turn(ph), shift = ph - hsv(cr, cg, cb)[0];
+      fit.white[i] = FIT.white(hue, s, v); fit.yellow[i] = FIT.yellow(hue, s, v); fit.green[i] = FIT.green(ph, s, v, shift); fit.brown[i] = FIT.brown(hue, s, v, shift, redHue);
+      fit.blue[i] = FIT.blue(ph, s, v); fit.pink[i] = FIT.pink(hue, s, v); fit.black[i] = FIT.black(hue, s, v); fit.red[i] = FIT.red(hue, s, v, shift, redHue);
     }
 
     // Reflections of the lights are white on every ball; count them as the ball's
     // own colour when that colour surrounds them.
     const mid = cam.ballRadius(W / 2, L / 2), reach = Math.max(2, Math.round(mid * 0.55));
     const around = [];
-    for (let a = 0; a < 12; a++) around.push([Math.round(reach * Math.cos(a * Math.PI / 6)), Math.round(reach * Math.sin(a * Math.PI / 6))]);
+    for (let a = 0; a < 12; a++) around.push(Math.round(reach * Math.cos(a * Math.PI / 6)) + w * Math.round(reach * Math.sin(a * Math.PI / 6)));
     for (const c in fit) {
       if (c === 'white') continue;
       const m = fit[c], add = [];
-      for (let y = reach; y < h - reach; y++) for (let x = reach; x < w - reach; x++) {
-        const i = y * w + x;
-        if (!glare[i] || m[i] > 0.5) continue;
+      for (const i of glints) {
+        const x = i % w, y = (i / w) | 0;
+        if (m[i] > 0.5 || x < reach || y < reach || x >= w - reach || y >= h - reach) continue;
         let n = 0;
-        for (const [dx, dy] of around) n += m[i + dy * w + dx] > 0.5 ? 1 : 0;
+        for (const d of around) if (m[i + d] > 0.5) n++;
         if (n >= 6) add.push(i);
       }
       for (const i of add) m[i] = 1;
@@ -379,31 +469,34 @@
     // Size of the connected non-cloth, non-red object each pixel belongs to, so a
     // ball-sized patch of a sleeve, arm or glove can be told from a ball. Edges are
     // shaved off first so that lines and cues do not join separate things together.
-    const measure = member => {
-      const size = new Int32Array(w * h), raw = new Uint8Array(w * h), core = new Uint8Array(w * h), stack = [];
-      const shave = Math.max(1, Math.round(mid * 0.3));
-      for (let i = 0; i < w * h; i++) raw[i] = member(i) && !lip[i] ? 1 : 0;   // or the rail joins balls on the cushion
-      for (let y = shave; y < h - shave; y++) for (let x = shave; x < w - shave; x++) {
-        const i = y * w + x;
-        core[i] = raw[i] && raw[i - shave] && raw[i + shave] && raw[i - shave * w] && raw[i + shave * w] ? 1 : 0;
-      }
-      for (let i = 0; i < w * h; i++) {
-        if (size[i] || !core[i]) continue;
-        const px = [i]; size[i] = -1; stack.push(i);
-        while (stack.length) {
-          const p = stack.pop(), x = p % w;
-          for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w])
-            if (q >= 0 && q < w * h && !size[q] && core[q]) { size[q] = -1; stack.push(q); px.push(q); }
+    const measure = (member, size) => {
+      const { raw, core, queue } = view, shave = Math.max(1, Math.round(mid * 0.3)), n = w * h;
+      size.fill(0); core.fill(0);
+      for (let i = 0; i < n; i++) raw[i] = !lip[i] && member(i) ? 1 : 0;   // or the rail joins balls on the cushion
+      for (let y = shave; y < h - shave; y++) for (let x = shave, i = y * w + x; x < w - shave; x++, i++)
+        if (raw[i] && raw[i - shave] && raw[i + shave] && raw[i - shave * w] && raw[i + shave * w]) core[i] = 1;
+      for (let i = 0; i < n; i++) {
+        if (!core[i] || size[i]) continue;
+        let end = 1;
+        queue[0] = i; size[i] = -1;
+        for (let k = 0; k < end; k++) {
+          const p = queue[k], x = p % w;
+          if (x > 0 && core[p - 1] && !size[p - 1]) { size[p - 1] = -1; queue[end++] = p - 1; }
+          if (x < w - 1 && core[p + 1] && !size[p + 1]) { size[p + 1] = -1; queue[end++] = p + 1; }
+          if (p >= w && core[p - w] && !size[p - w]) { size[p - w] = -1; queue[end++] = p - w; }
+          if (p + w < n && core[p + w] && !size[p + w]) { size[p + w] = -1; queue[end++] = p + w; }
         }
-        for (const q of px) size[q] = px.length;
+        for (let k = 0; k < end; k++) size[queue[k]] = end;
       }
       return size;
     };
-    const bulk = measure(i => solid[i] && !dark[i] && fit.red[i] < 0.5), darkBulk = measure(i => dark[i]);
+    let bulkMap = null, darkMap = null;      // only worked out when something looks like a ball
+    const bulk = () => bulkMap || (bulkMap = measure(i => solid[i] && !dark[i] && fit.red[i] < 0.5, view.bulk));
+    const darkBulk = () => darkMap || (darkMap = measure(i => dark[i], view.darkBulk));
 
     const balls = [];
     // Pixels hidden by accepted balls: stores the owner's distance up the table.
-    const owner = new Float32Array(w * h).fill(Infinity);
+    const owner = view.owner.fill(Infinity);
     const claim = b => {
       const r = b.r * 1.08;
       for (let y = Math.max(0, Math.floor(b.v - r)); y <= Math.min(h - 1, b.v + r); y++)
@@ -415,24 +508,32 @@
       if (x < R - 10 || x > W - R + 10 || y < R - 10 || y > L - R + 10) return null;
       return { u, v, x, y, r: cam.ballRadius(x, y) };
     };
-    const clash = (p, list, gap) => list.some(b => Math.hypot(b.x - p.x, b.y - p.y) < gap);
+    const clash = (p, list, gap) => {
+      for (let k = 0; k < list.length; k++) { const b = list[k], dx = b.x - p.x, dy = b.y - p.y; if (dx * dx + dy * dy < gap * gap) return true; }
+      return false;
+    };
 
     // Fraction of the visible disc that fits, less the same colour spilling outside it.
     function score(m, p, occlusion) {
       let sum = 0, n = 0, out = 0, ringN = 0;
-      const hidden = (x, y) => lip[y * w + x] || (occlusion && owner[y * w + x] < p.y);
-      for (const [a, b] of DISC) {
-        const x = Math.floor(p.u + a * p.r), y = Math.floor(p.v + b * p.r);
-        if (x < 0 || y < 0 || x >= w || y >= h || hidden(x, y)) continue;
-        sum += b > LIT ? Math.max(m[y * w + x], under[y * w + x]) : m[y * w + x]; n++;
+      const { u, v, r, y: far } = p;
+      for (let k = 0; k < DN; k++) {
+        const x = Math.floor(u + DX[k] * r), y = Math.floor(v + DY[k] * r);
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const i = y * w + x;
+        if (lip[i] || (occlusion && owner[i] < far)) continue;
+        sum += DY[k] > LIT && under[i] > m[i] ? under[i] : m[i]; n++;
       }
-      const seen = n / DISC.length;
+      const seen = n / DN;
       if (seen < 0.4) return 0;
-      for (const [a, b] of RING) {
+      for (let k = 0; k < RING.length; k++) {
+        const a = RING[k][0], b = RING[k][1];
         if (b > LIT) continue;                 // the ball's own shadow lies below it
-        const x = Math.floor(p.u + a * p.r), y = Math.floor(p.v + b * p.r);
-        if (x < 0 || y < 0 || x >= w || y >= h || hidden(x, y)) continue;
-        out += m[y * w + x]; ringN++;
+        const x = Math.floor(u + a * r), y = Math.floor(v + b * r);
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const i = y * w + x;
+        if (lip[i] || (occlusion && owner[i] < far)) continue;
+        out += m[i]; ringN++;
       }
       return sum / n - 0.9 * (ringN ? out / ringN : 0) - 0.15 * (1 - seen);
     }
@@ -474,7 +575,7 @@
       let n = 0;
       for (const [a, b] of FAR) {
         const x = Math.floor(p.u + a * p.r), y = Math.floor(p.v + b * p.r);
-        if (x >= 0 && y >= 0 && x < w && y < h && !lip[y * w + x] && Math.max(bulk[y * w + x], darkBulk[y * w + x]) > 5 * Math.PI * p.r * p.r) n++;
+        if (x >= 0 && y >= 0 && x < w && y < h && !lip[y * w + x] && Math.max(bulk()[y * w + x], darkBulk()[y * w + x]) > 5 * Math.PI * p.r * p.r) n++;
       }
       return n / FAR.length > 0.2;
     }
@@ -489,9 +590,10 @@
     // The lights reflect in the same place on every ball, so balls standing alone
     // show what pattern to look for inside a cluster. Coloured balls are compared by
     // their reflections; on white and pink those barely show, so overall shading is used.
-    const learned = { shine: [], luma: [], body: [] }, pattern = {}, maps = { shine, luma, body: luma };
+    const learned = { shine: [], luma: [], body: [] }, pattern = quick ? memory.pattern : {}, maps = { shine, luma, body: luma };
     const kind = colour => colour === 'white' || colour === 'pink' ? 'luma' : 'shine';
     function learn(p) {
+      if (quick) return;                                              // already known
       if (sample(p).some(i => i >= 0 && lip[i])) return;            // partly behind the cushion
       add(p, kind(p.colour));
       if (p.colour === 'brown' || p.colour === 'blue' || p.colour === 'green' || p.colour === 'red') add(p, 'body');
@@ -505,17 +607,25 @@
     }
     // Correlation (-1..1) with that pattern over the part not hidden by `nearer` balls,
     // or null when there is nothing to compare.
-    function likeness(p, nearer, k = 'shine') {
-      if (!pattern[k]) return null;
-      const hide = nearer.filter(b => b.y < p.y && Math.hypot(b.u - p.u, b.v - p.v) < b.r + p.r);
+    const hide = [];
+    function likeness(p, nearer, k = 'shine', more) {
+      const want = pattern[k];
+      if (!want) return null;
+      const { u: pu, v: pv, r, y: far } = p, map = maps[k];
+      hide.length = 0;
+      for (let list = nearer; list; list = list === nearer ? more : null) for (let j = 0; j < list.length; j++) {
+        const b = list[j], du = b.u - pu, dv = b.v - pv, d = b.r + r;
+        if (b.y < far && du * du + dv * dv < d * d) hide.push(b);
+      }
       let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
-      for (let i = 0; i < DISC.length; i++) {
-        const u = p.u + DISC[i][0] * p.r, v = p.v + DISC[i][1] * p.r, x = Math.floor(u), y = Math.floor(v);
-        if (x < 0 || y < 0 || x >= w || y >= h || lip[y * w + x] || hide.some(b => (u - b.u) ** 2 + (v - b.v) ** 2 < b.r * b.r)) continue;
-        const a = pattern[k][i], b = Math.min(2.5, maps[k][y * w + x]);
+      next: for (let i = 0; i < DN; i++) {
+        const u = pu + DX[i] * r, v = pv + DY[i] * r, x = Math.floor(u), y = Math.floor(v);
+        if (x < 0 || y < 0 || x >= w || y >= h || lip[y * w + x]) continue;
+        for (let j = 0; j < hide.length; j++) { const b = hide[j], du = u - b.u, dv = v - b.v; if (du * du + dv * dv < b.r * b.r) continue next; }
+        const a = want[i], q = map[y * w + x], b = q > 2.5 ? 2.5 : q;
         n++; sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
       }
-      if (n < DISC.length * 0.25) return null;
+      if (n < DN * 0.25) return null;
       const va = saa - sa * sa / n, vb = sbb - sb * sb / n;
       return va > 1e-6 && vb > 1e-6 ? (sab - sa * sb / n) / Math.sqrt(va * vb) : 0;
     }
@@ -525,7 +635,7 @@
       for (const c of missing) {
         const m = fit[c], step = Math.max(1, Math.round(mid / 4)), peaks = [];
         for (let v = 0; v < h; v += step) for (let u = 0; u < w; u += step) {
-          if (m[v * w + u] < 0.4) continue;
+          if (m[v * w + u] < 0.4 || !isFresh(u, v)) continue;
           const p = place(u + 0.5, v + 0.5);
           if (!p) continue;
           const s = score(m, p, occlusion);
@@ -543,7 +653,7 @@
           if (q.score < threshold || surrounded(q)) continue;
           if ((likeness(q, balls, kind(c)) ?? 1) < 0.15) continue;      // flat colour: a hand or sleeve
           if (PALE.has(c) && brightPart(q) < 0.12) continue;
-          const sizes = sample(q).map(i => i < 0 ? 0 : (c === 'black' ? darkBulk : bulk)[i]).sort((a, b) => a - b);
+          const sizes = sample(q).map(i => i < 0 ? 0 : (c === 'black' ? darkBulk() : bulk())[i]).sort((a, b) => a - b);
           if (sizes[Math.floor(sizes.length * 0.75)] > 2.5 * Math.PI * q.r * q.r) q.score -= 0.25;
           if (q.score < threshold) continue;
           // Another colour (red included) that explains this spot better wins.
@@ -573,7 +683,7 @@
       const old = weak >= 0 ? balls.splice(weak, 1)[0] : null;
       const step = Math.max(1, Math.round(mid / 6));
       for (let v = 0; v < h; v += step) for (let u = 0; u < w; u += step) {
-        if (shine[v * w + u] < 0.35 || lip[v * w + u] || owner[v * w + u] < Infinity) continue;
+        if (shine[v * w + u] < 0.35 || !isFresh(u, v) || lip[v * w + u] || owner[v * w + u] < Infinity) continue;
         const p = place(u + 0.5 - peak[0] * mid, v + 0.5 - peak[1] * mid);
         if (!p || clash(p, balls, 2 * R - 9)) continue;
         const s = alike(p);
@@ -599,10 +709,22 @@
     }
 
     // First pass only to learn the light pattern, from clear balls standing alone.
+    if (quick) {
+      // Balls whose surroundings look the same are still there.
+      for (const b of memory.balls) {
+        let n = 0;
+        for (let k = 0; k < DN; k++) {
+          const x = Math.floor(b.u + 1.25 * DX[k] * b.r), y = Math.floor(b.v + 1.25 * DY[k] * b.r);
+          if (x >= 0 && y >= 0 && x < w && y < h && seenBefore.dirty[(y >> 2) * bw + (x >> 2)]) n++;
+        }
+        if (n <= 0.1 * DN) { const same = { ...b, kept: true }; balls.push(same); claim(same); }
+      }
+    } else {
     findColours(0.75, false);
     for (const b of balls) if (!balls.some(o => o !== b && Math.hypot(o.u - b.u, o.v - b.v) < 2.3 * b.r)) learn(b);
     balls.length = 0; owner.fill(Infinity);
     findColours(0.6, false);
+    }
     findColours(0.6, true);
     const reds = findReds();
     for (const b of reds) { balls.push(b); claim(b); }
@@ -610,7 +732,7 @@
     findFaintGreen();
 
     const found = balls.map(b => ({ x: b.x, y: b.y, u: b.u, v: b.v, r: b.r }));
-    const settled = balls.map(settle).map(({ x, y, u, v, r }) => ({ x, y, u, v, r }));
+    const settled = balls.map(b => b.kept ? b : settle(b)).map(({ x, y, u, v, r }) => ({ x, y, u, v, r }));
     balls.forEach((b, i) => Object.assign(b, settled[i]));
     const drop = new Set();
     balls.forEach((a, i) => balls.forEach((b, j) => {
@@ -623,15 +745,27 @@
       else { Object.assign(a, found[i]); Object.assign(b, found[j]); }
     }));
     for (const b of drop) balls.splice(balls.indexOf(b), 1);
-    return {
+    const result = {
       balls: balls.map(b => ({ colour: b.colour, x: b.x, y: b.y, score: Math.round(100 * clamp01(b.score)) / 100 })),
-      error: null,
+      error: null, hue: cloth.hue,
+      full: !quick, changed: quick ? seenBefore.count : Infinity,
       // True when nothing but cloth shows where a ball at (x, y) would be.
       clear(x, y) {
         const [u, v] = cam.project(x, y, R), at = sample({ u: u - x0, v: v - y0, r: cam.ballRadius(x, y) }).filter(i => i >= 0 && !lip[i]);
         return at.length > DISC.length * 0.4 && at.filter(i => plain[i]).length > at.length * 0.8;
       },
     };
+    if (memory) {
+      if (!quick) memory.pixels = new Uint8ClampedArray(4 * w * h);
+      // Parts that did not change keep the old picture, so slow changes are noticed too.
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x += BLOCK) {
+        if (quick && !seenBefore.dirty[(y >> 2) * bw + (x >> 2)]) continue;
+        const k = 4 * ((y + y0) * width + x + x0), o = 4 * (y * w + x);
+        for (let c = 0, n = 4 * Math.min(BLOCK, w - x); c < n; c++) memory.pixels[o + c] = data[k + c];
+      }
+      Object.assign(memory, { view, cloth, redHue, plain, pattern, result, balls: balls.map(({ colour, x, y, u, v, r, score }) => ({ colour, x, y, u, v, r, score })) });
+    }
+    return result;
 
     // Final position from the ball's upper outline, which is sharp against the cloth.
     // (The underside blends into its shadow and would drag the centre down.)
@@ -644,14 +778,18 @@
       return b;
     }
     function outlineFit(b, start) {
+      // Picture colour between pixels, left in q0, q1 and q2.
+      let q0 = 0, q1 = 0, q2 = 0;
       const at = (x, y) => {
         const X = Math.min(width - 2, Math.max(0, x + x0 - 0.5)), Y = Math.min(height - 2, Math.max(0, y + y0 - 0.5));
-        const i = Math.floor(X), j = Math.floor(Y), fx = X - i, fy = Y - j, k = 4 * (j * width + i), row = 4 * width;
-        return [0, 1, 2].map(c => (data[k + c] * (1 - fx) + data[k + 4 + c] * fx) * (1 - fy) + (data[k + row + c] * (1 - fx) + data[k + row + 4 + c] * fx) * fy);
+        const i = Math.floor(X), j = Math.floor(Y), fx = X - i, fy = Y - j, k = 4 * (j * width + i), low = k + 4 * width;
+        q0 = (data[k] * (1 - fx) + data[k + 4] * fx) * (1 - fy) + (data[low] * (1 - fx) + data[low + 4] * fx) * fy;
+        q1 = (data[k + 1] * (1 - fx) + data[k + 5] * fx) * (1 - fy) + (data[low + 1] * (1 - fx) + data[low + 5] * fx) * fy;
+        q2 = (data[k + 2] * (1 - fx) + data[k + 6] * fx) * (1 - fy) + (data[low + 2] * (1 - fx) + data[low + 6] * fx) * fy;
       };
       const clothAt = (x, y) => {
-        const [tx, ty] = cam.unproject(x + x0, y + y0, 0);
-        return cloth.at(Math.min(0.5, Math.max(-0.5, tx / W - 0.5)), Math.min(0.5, Math.max(-0.5, ty / L - 0.5)));
+        const [tx, ty] = cam.unproject(x + x0, y + y0, 0), a = Math.min(0.5, Math.max(-0.5, tx / W - 0.5)), b = Math.min(0.5, Math.max(-0.5, ty / L - 0.5));
+        return cloth.coef.map(k => k[0] + k[1] * a + k[2] * b + k[3] * a * a + k[4] * a * b + k[5] * b * b);
       };
       let p = start;
       for (let round = 0; round < 3; round++) {
@@ -660,10 +798,12 @@
           const dx = Math.cos(a * Math.PI / 180), dy = Math.sin(a * Math.PI / 180);
           const [ox, oy] = [p.u + dx * p.r * 1.7, p.v + dy * p.r * 1.7];
           if (balls.some(o => o !== b && Math.hypot(o.u - p.u - dx * p.r, o.v - p.v - dy * p.r) < o.r * 1.35)) continue;
-          const bg = clothAt(ox, oy), gap = q => Math.hypot(q[0] - bg[0], q[1] - bg[1], q[2] - bg[2]);
-          const outside = gap(at(ox, oy)), prof = [];
-          for (let t = 0.6; t <= 1.5; t += 0.05) prof.push(gap(at(p.u + dx * p.r * t, p.v + dy * p.r * t)));
-          const white = Math.max(...[0.55, 0.65, 0.75, 0.85].map(t => { const q = at(p.u + dx * p.r * t, p.v + dy * p.r * t); return Math.min(q[0], q[1], q[2]) / Math.max(20, ...bg); }));
+          const bg = clothAt(ox, oy), gap = (x, y) => { at(x, y); const a = q0 - bg[0], b = q1 - bg[1], c = q2 - bg[2]; return Math.sqrt(a * a + b * b + c * c); };
+          const outside = gap(ox, oy), prof = [];
+          for (let t = 0.6; t <= 1.5; t += 0.05) prof.push(gap(p.u + dx * p.r * t, p.v + dy * p.r * t));
+          let white = 0;
+          for (let k = 0; k < 4; k++) { const t = 0.55 + 0.1 * k; at(p.u + dx * p.r * t, p.v + dy * p.r * t); white = Math.max(white, Math.min(q0, q1, q2)); }
+          white /= Math.max(20, bg[0], bg[1], bg[2]);
           rays.push({ dx, dy, prof, outside, inside: Math.max(...prof.slice(0, 5)), white });
         }
         // The reflection is far brighter than the ball itself. Measured against it, the edge
@@ -709,7 +849,7 @@
     // area at once. Discs may overlap in the image but not on the table.
     function findReds() {
       const m = fit.red, others = balls.slice();
-      const red = new Uint8Array(w * h);        // 1 red, 2 don't care (hidden, glare or shaded)
+      const red = view.red;        // 1 red, 2 don't care (hidden, glare or shaded)
       // Red showing inside the pink's disc belongs to a red in front of it (the front ball
       // of the rack), but only if that red carries on below the pink: the pink's own
       // shaded underside can look red too.
@@ -725,10 +865,10 @@
       const inFront = i => pink && m[i] > 0.5 && fit.pink[i] < 0.3 && ((i / w) | 0) > pink.v - 0.3 * pink.r && Math.hypot(i % w + 0.5 - pink.u, ((i / w) | 0) + 0.5 - pink.v) < pink.r * 1.08;
       for (let i = 0; i < w * h; i++) red[i] = lip[i] || (owner[i] < Infinity && !inFront(i)) ? 2 : m[i] > 0.5 ? 1 : glare[i] || dark[i] ? 2 : 0;
 
-      const seen = new Uint8Array(w * h), out = [], groups = [];
+      const seen = view.seen.fill(0), out = [], groups = [];
       const smallest = Math.min(cam.ballRadius(W / 2, L), cam.ballRadius(W / 2, 0));
       for (let i = 0; i < w * h; i++) {
-        if (red[i] !== 1 || seen[i]) continue;
+        if (red[i] !== 1 || seen[i] || !isFresh(i % w, (i / w) | 0)) continue;
         const px = [], stack = [i]; seen[i] = 1;
         while (stack.length) {
           const p = stack.pop(), x = p % w, y = (p / w) | 0; px.push(p);
@@ -748,13 +888,13 @@
       }
       // If there are too many, those without the lights' reflection in the right place go first.
       out.sort((a, b) => b.score + b.like - a.score - a.like);
-      const kept = [];
-      for (const b of out) if (kept.length < 15 && !clash(b, kept, 2 * R - 12)) kept.push(b);
+      const kept = [], room = 15 - others.filter(b => b.colour === 'red').length;
+      for (const b of out) if (kept.length < room && !clash(b, kept, 2 * R - 12)) kept.push(b);
       return kept;
 
       function fitGroup(px) {
         const LIGHT = 0.7, COST = 0.3;        // weight of the light pattern; price of adding a ball
-        const cover = new Uint8Array(w * h);
+        const cover = view.cover.fill(0);
         const area = p => Math.PI * p.r * p.r;
         const each = (p, fn) => {
           const r = p.r, ya = Math.max(0, Math.floor(p.v - r)), yb = Math.min(h - 1, Math.ceil(p.v + r));
@@ -769,8 +909,14 @@
         // Benefit of a disc given the others: red it newly explains, less what it wrongly covers.
         const gain = (p, set) => {
           let good = 0, bad = 0;
-          each(p, i => { if (cover[i]) return; if (red[i] === 1) good++; else if (red[i] === 0) bad++; });
-          return (good - 1.2 * bad) / area(p) + LIGHT * (likeness(p, [...set, ...others]) ?? 0);
+          const r = p.r, ya = Math.max(0, Math.floor(p.v - r)), yb = Math.min(h - 1, Math.ceil(p.v + r));
+          for (let y = ya; y <= yb; y++) {
+            const half = r * r - (y + 0.5 - p.v) ** 2;
+            if (half <= 0) continue;
+            const s = Math.sqrt(half), xa = Math.max(0, Math.ceil(p.u - s - 0.5)), xb = Math.min(w - 1, Math.floor(p.u + s - 0.5));
+            for (let i = y * w + xa, end = y * w + xb; i <= end; i++) if (!cover[i]) { if (red[i] === 1) good++; else if (red[i] === 0) bad++; }
+          }
+          return (good - 1.2 * bad) / area(p) + LIGHT * (likeness(p, set, 'shine', others) ?? 0);
         };
         const edge = p => {
           let n = 0;
@@ -804,11 +950,18 @@
           }
           return (covered - 1.2 * bad) / area(cands[0]) + sh;
         };
+        // A disc only affects what is close to it, so scores further away are kept.
+        const touch = (p, set) => {
+          for (const c of cands) { const du = c.u - p.u, dv = c.v - p.v, d = 1.5 * c.r + p.r + 2; if (du * du + dv * dv < d * d) c.known = false; }
+          for (const c of set) if (Math.hypot(c.u - p.u, c.v - p.v) < 3.2 * p.r) c.rest = false;
+        };
         const relax = set => {
           for (let round = 0; round < 12; round++) {
             let moved = false;
             for (let k = 0; k < set.length; k++) {
-              let p = set[k], rest = set.filter((_, j) => j !== k);
+              let p = set[k];
+              if (p.rest) continue;            // nothing near it has changed since it last stayed put
+              const from = p, rest = set.filter((_, j) => j !== k);
               add(p, -1);
               let g = gain(p, rest);
               for (const d of [p.r / 3, p.r / 8, 0.4]) for (let a = 0; a < 8; a++) {
@@ -818,6 +971,8 @@
                 if (t > g + 1e-4) { g = t; p = q; moved = true; }
               }
               set[k] = p; add(p, 1);
+              if (p !== from) { touch(from, rest); touch(p, rest); }
+              p.rest = p === from;
             }
             if (!moved) break;
           }
@@ -827,32 +982,35 @@
             let best = null, bs = -Infinity;
             for (const p of cands) {
               if (clash(p, set, MIN_GAP)) continue;
-              const g = gain(p, set);
-              if (g < COST) continue;
-              const s = g - edgeWeight * edge(p);
+              if (!p.known) { p.gain = gain(p, set); p.edge = p.gain < COST ? 0 : edge(p); p.known = true; }
+              if (p.gain < COST) continue;
+              const s = p.gain - edgeWeight * p.edge;
               if (s > bs) { bs = s; best = p; }
             }
             if (!best) break;
-            set.push(best); add(best, 1);
+            touch(best, set);
+            set.push({ u: best.u, v: best.v, x: best.x, y: best.y, r: best.r, rest: false }); add(best, 1);
           }
         };
         if (!cands.length) return [];
-        let best = [], bestT = -Infinity;
+        let best = [], bestT = -Infinity, best0 = [];   // best0: what the last try left behind
         const big = px.length > 0.8 * area(cands[0]);   // only the lit part of a ball counts as red
         for (const ew of big ? [0.6, 0.3, 1, 0.1] : [0.5]) {
+          for (const p of best0) touch(p, []);
           cover.fill(0);
-          let set = [];
+          const set = [];
           grow(set, ew); relax(set);
           // Remove weak discs, then see whether a better one now fits the gap.
           for (let round = 0; round < (big ? 4 : 1); round++) {
             const before = set.length;
             for (let k = set.length - 1; k >= 0; k--) {
               add(set[k], -1);
-              if (gain(set[k], set.filter((_, j) => j !== k)) < COST) set.splice(k, 1); else add(set[k], 1);
+              if (gain(set[k], set.filter((_, j) => j !== k)) < COST) { const [gone] = set.splice(k, 1); touch(gone, set); } else add(set[k], 1);
             }
             grow(set, ew); relax(set);
             if (set.length === before && round) break;
           }
+          best0 = set;
           const t = total(set);
           if (t > bestT) { bestT = t; best = set.slice(); }
         }
@@ -899,8 +1057,8 @@
   // 0..1: how far a picture shows the table exactly where the camera says it is, with
   // cloth just inside the cushions and none just outside the rails. The weakest edge
   // counts, with some allowance because a player may cover part of one.
-  function tableFit(img, cam) {
-    const { W, L, NOSE } = TABLE, { data, width, height } = img, hue = clothHue(img), IN = [40, 90], OUT = [130, 200];
+  function tableFit(img, cam, hue = clothHue(img)) {
+    const { W, L, NOSE } = TABLE, { data, width, height } = img, IN = [40, 90], OUT = [130, 200];
     if (hue === null) return 0;
     const cloth = (x, y) => {
       const [u, v] = cam.project(x, y, NOSE).map(Math.round);
