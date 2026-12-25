@@ -305,6 +305,7 @@
     red: (h, s, v, shift, red) => band(h, red - 22, red + 15, 8) * ramp(s, 0.55, 0.66) * ramp(v, 0.3, 0.42),
   };
   // Pale balls are dark underneath, but some part of them must be bright.
+  const EVEN = 0.07;         // brightness varies less than this over a ball-sized patch of cloth
   const FAINT = 0.75;        // how much a cloth-coloured ball must look like the others
   const PALE = new Set(['white', 'yellow', 'pink']);
   // The underside of a ball is in shadow and reflects the cloth, so its colour is
@@ -750,9 +751,16 @@
       error: null, hue: cloth.hue,
       full: !quick, changed: quick ? seenBefore.count : Infinity,
       // True when nothing but cloth shows where a ball at (x, y) would be.
+      // A ball has a highlight and a dark underside, even one the colour of the cloth.
       clear(x, y) {
+        const { even, clean } = this.look(x, y);
+        return even < EVEN && clean > 0.8;
+      },
+      look(x, y) {
         const [u, v] = cam.project(x, y, R), at = sample({ u: u - x0, v: v - y0, r: cam.ballRadius(x, y) }).filter(i => i >= 0 && !lip[i]);
-        return at.length > DISC.length * 0.4 && at.filter(i => plain[i]).length > at.length * 0.8;
+        if (at.length <= DISC.length * 0.4) return { even: 1, clean: 0 };
+        const mean = at.reduce((a, i) => a + luma[i], 0) / at.length;
+        return { even: Math.sqrt(at.reduce((a, i) => a + (luma[i] - mean) ** 2, 0) / at.length), clean: at.filter(i => !solid[i] && !dark[i]).length / at.length };
       },
     };
     if (memory) {

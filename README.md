@@ -11,7 +11,7 @@ A web page may not read an embedded YouTube video directly, so the page captures
 
 After a first full look at the table, only the parts of the picture that changed are looked at again, which usually takes well under a tenth of a second. Everything is checked once more when the balls come to rest.
 
-The table changes once balls have stopped. Close-ups and other cameras are ignored, balls hidden by a player stay where they were last seen (faded), and the positions calibrate themselves whenever a full rack is shown. Keep the tab in front and the pointer off the player, because its controls cover the picture.
+Balls move on the table as they roll on screen, except while the broadcast shows another camera. Close-ups and other cameras are ignored, balls hidden by a player stay where they were last seen (faded), and the positions calibrate themselves whenever a full rack is shown. Keep the tab in front and the pointer off the player, because its controls cover the picture.
 
 The table position is worked out once per video and then stays fixed, because the main camera does not move. If the outline is off, drag its four corners over the video (or focus one and use the arrow keys; Shift moves further). Pausing makes this easier. Corners set by hand are kept until you open another link or choose **Find table again**. If no table is found, choose **Set corners by hand**.
 

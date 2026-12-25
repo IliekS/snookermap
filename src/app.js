@@ -207,7 +207,7 @@
       tc.beginPath(); tc.arc(...at(...p), 9, 0, 7); tc.fill();
     }
     for (const b of state.balls) {
-      const [u, v] = toMap(b.x, b.y);
+      const [u, v] = toMap(...(glide ? glide(b) : [b.x, b.y]));
       tc.globalAlpha = b.hidden ? 0.45 : 1;
       tc.beginPath(); tc.arc(u, v, R, 0, 7);
       tc.fillStyle = FILL[b.colour]; tc.fill();
@@ -215,6 +215,27 @@
       if (b === state.picked) { tc.beginPath(); tc.arc(u, v, R + 16, 0, 7); tc.lineWidth = 9; tc.strokeStyle = '#fff'; tc.stroke(); }
     }
     tc.globalAlpha = 1;
+  }
+
+  // Between looks at a video, rolling balls glide to where they were last seen.
+  let glide = null, spots = () => new Map(), lookedAt = 0, pace = 60;
+  function glideTo(balls) {
+    const now = performance.now(), from = spots(now), start = now;
+    if (now - lookedAt < 400) pace += (Math.min(150, now - lookedAt) - pace) * 0.2;
+    lookedAt = now;
+    const time = pace, at = t => b => {
+      const a = from.get(b.id), k = Math.min(1, (t - start) / time);
+      if (!b.moving || !a || Math.hypot(a[0] - b.x, a[1] - b.y) > 900) return [b.x, b.y];
+      return [a[0] + (b.x - a[0]) * k, a[1] + (b.y - a[1]) * k];
+    };
+    spots = t => new Map(balls.map(b => [b.id, at(Math.max(t, start))(b)]));
+    const frame = t => {
+      if (state.balls !== balls) return;          // a newer look has taken over
+      t = Math.max(t, start);
+      glide = at(t); drawTable(); glide = null;
+      if (t - start < time && balls.some(b => b.moving)) requestAnimationFrame(frame);
+    };
+    frame(now);
   }
 
   function sizeTable() {
@@ -452,7 +473,7 @@
       if (!state.cam) setTimeout(() => app.setFrame(state.frame));
       if (photo.width !== width || photo.height !== height) { photo.width = width; photo.height = height; }
       Object.assign(state, { balls, baulk, corners, shift, cam: S.calibrate(corners, width, height, { shift }) });
-      drawTable(); drawOverlay(); syncButtons();
+      glideTo(balls); drawOverlay(); syncButtons();
     },
   };
 })();

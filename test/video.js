@@ -15,10 +15,51 @@ const reds = t => t.balls.filter(b => b.colour === 'red').length, has = (t, c) =
   check(!t.update(all, never).balls.some(b => b.hidden), 'it is normal again once seen');
   t.update(all.slice(1), always);
   check(t.update(all.slice(1), always).balls.length === 2, 'a potted ball goes when its place is empty cloth');
-  for (let i = 0; i < 4; i++) t.update([all[1], { colour: 'blue', x: 889, y: 1500 - 100 * i }], always);
-  check(!t.update([all[1], { colour: 'blue', x: 889, y: 1000 }], always).balls.some(b => b.colour === 'blue'), 'a rolling ball is not placed until it stops');
-  const end = t.update([all[1], { colour: 'blue', x: 889, y: 1000 }], always);
-  check(end.balls.filter(b => b.colour === 'blue').length === 1 && has(end, 'blue').y === 1000, 'it is placed once it stops');
+  // One look every 60 ms from here.
+  const live = S.createTracker(), at = (x, y) => [all[1], { colour: 'blue', x, y }];
+  let now = 0, r;
+  const look = (balls, clear = always) => r = live.update(balls, clear, now += 60);
+  for (let i = 0; i < 8; i++) look(at(889, 1784));
+  const id = has(r, 'blue').id;
+  let worst = 0, always1 = true;
+  for (let i = 1; i <= 20; i++) { look(at(889, 1784 - 70 * i)); const b = has(r, 'blue'); always1 = always1 && !!b && b.id === id && b.moving && r.balls.length === 2; worst = Math.max(worst, b ? Math.abs(b.y - 1784 + 70 * i) : 999); }
+  check(always1 && worst < 1, 'a rolling ball is followed on every look');
+  look([all[1]]); look([all[1]]);
+  check(!!has(r, 'blue'), 'a look or two without it does not make it vanish');
+  look(at(889, 150)); look(at(889, 150));
+  check(has(r, 'blue').y === 150 && r.balls.length === 2, 'and it is picked up again');
+  for (let i = 0; i < 6; i++) look(at(889, 150));
+  check(!has(r, 'blue').moving && !r.moving, 'it is at rest once it stops');
+  for (let i = 1; i <= 30; i++) look(at(889 + 3 * i, 150));
+  check(Math.abs(has(r, 'blue').x - 979) < 13, `slow rolling is followed too (${Math.abs(has(r, 'blue').x - 979).toFixed(0)} mm behind)`);
+  for (let i = 0; i < 8; i++) look([all[1]]);
+  check(!has(r, 'blue'), 'a ball rolling into a pocket goes');
+  look([...at(300, 3000)]);
+  check(!has(r, 'blue'), 'one stray sighting elsewhere is not enough');
+  // A red passing close to another must not swap or duplicate it.
+  const two = S.createTracker(); let n = 0, counts = [];
+  for (let i = 0; i < 40; i++) { const q = two.update([{ colour: 'red', x: 900, y: 1000 }, { colour: 'red', x: 960, y: i < 8 ? 400 : 400 + 45 * (i - 8) }], always, n += 60); if (i > 6) counts.push(q.balls.length); }
+  check(counts.every(c => c === 2), 'a red rolling past another leaves two reds');
+}
+{
+  // The cue covers the place the white was struck from, so nothing there looks clear.
+  const t = S.createTracker(), at = (colour, x, y) => ({ colour, x, y }), has = r => r.balls.find(b => b.colour === 'white');
+  let now = 0, r;
+  const see = (balls, dt = 60) => r = t.update(balls, () => false, now += dt);
+  for (let i = 0; i < 6; i++) see([at('white', 900, 2800)]);
+  see([at('white', 910, 2500)]); see([at('white', 920, 2200)]);
+  check(has(r).y === 2200 && has(r).moving, 'a struck white is followed though the cue covers its old place');
+  // Behind a hand, with something pale jumping about nearby, the white stays put.
+  const u = S.createTracker(); now = 0;
+  for (let i = 0; i < 6; i++) u.update([at('white', 900, 2800)], () => false, now += 60);
+  for (const [x, y] of [[1000, 2900], [930, 2990], [1020, 2920]]) r = u.update([at('white', x, y)], () => false, now += 60);
+  check(has(r).x === 900, 'something pale beside it is not taken for the white');
+  // After a cut every red may lie elsewhere; with 15 in view none is hidden.
+  const v = S.createTracker(), reds = d => Array.from({ length: 15 }, (_, i) => at('red', 200 + (i % 5) * 200 + d * (i % 3), 600 + Math.floor(i / 5) * 300 + d));
+  now = 0;
+  for (let i = 0; i < 6; i++) v.update(reds(0), () => false, now += 60);
+  r = v.update(reds(120), () => false, now += 1500);
+  check(r.balls.length === 15 && reds(120).every(b => r.balls.some(q => q.x === b.x && q.y === b.y)), 'after a cut all 15 reds take their new places');
 }
 
 const { readPng, dir } = require('./real.js'), still = n => readPng(path.join(dir, n + '.png'));

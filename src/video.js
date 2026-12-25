@@ -87,7 +87,7 @@
     v.muted = true; v.srcObject = s; v.play();
     worker = new Worker('src/worker.js');
     worker.onerror = e => app.say('The table finder stopped: ' + e.message);
-    let before = null, still = 0, id = 0, asked = null, shown = null;
+    let before = null, still = 0, fixed = false, id = 0, asked = null, shown = null;
     // A paused picture is not looked at again unless something about the table changed.
     nudge = () => { before = null; still = 0; worker.postMessage({ corners: hand, rev: ++rev }); };
     if (hand) nudge();
@@ -96,7 +96,9 @@
     app.say('Looking for the table…');
     const glance = () => { tg.drawImage(v, 0, 0, 96, 54); return tg.getImageData(0, 0, 96, 54).data; };
     const differ = (a, b) => { let d = 0; for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]); return d / (a.length / 2); };
-    // A look takes about a second, so take the lines away as soon as the camera cuts.
+    // One small ball rolling changes only a spot or two of the picture.
+    const stirs = (a, b) => { for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) > 16) return true; return false; };
+    // Do not wait for the next look: take the lines away as soon as the camera cuts.
     const cuts = setInterval(() => {
       if (!active()) return clearInterval(cuts);
       if (shown && v.videoWidth) app.setLive(differ(glance(), shown) < CUT);
@@ -105,11 +107,11 @@
     const grab = () => {
       if (!active()) return;
       if (!v.videoWidth || v.videoWidth < 200) return setTimeout(grab, PAUSE);
-      // Nothing new to learn from a paused picture.
+      // Nothing new to learn from a paused picture, once the table has been placed.
       const now = glance();
       const time = performance.now();
-      if (!before || differ(now, before) >= 0.15) { before = now; still = time; }
-      if (time - still > STILL) return setTimeout(grab, PAUSE);
+      if (!before || differ(now, before) >= 0.15 || stirs(now, before)) { before = now; still = time; }
+      if (time - still > (fixed ? STILL : 5 * STILL)) return setTimeout(grab, PAUSE);
       const k = Math.min(1, WIDTH / v.videoWidth), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
       g.drawImage(v, 0, 0, w, h);
@@ -122,6 +124,7 @@
       // The corners changed while this look was being made, or are being dragged now.
       if (data.rev !== rev || app.dragging()) return setTimeout(grab, PAUSE);
       if (data.main) app.placed();
+      fixed = data.locked;
       shown = data.main ? asked : null;
       app.setLive(!!data.main && differ(glance(), shown) < CUT);
       if (data.table) app.showTable(data.table);

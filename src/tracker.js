@@ -4,6 +4,10 @@
   'use strict';
   const S = root.Snooker, { W, L, R } = S.TABLE;
   const SAME = 24;      // mm: closer than this is the same ball at rest
+  const JITTER = 12;    // mm: a ball seen further than this from where it lay is rolling
+  const SPEED = 8;      // mm per ms: faster than any shot, even a break
+  const FADE = 900;     // ms: a ball out of sight this long is drawn faded; quick looks miss one now and then
+  const LOST = 3000;    // ms: a ball that vanished in motion is picked up again this quickly
   const SURE = 250;     // ms: a ball is accepted or removed once at least two looks this far apart agree
   const FORGET = 12000; // ms: a ball may stay hidden this long before it is dropped
 
@@ -17,51 +21,93 @@
   }
 
   function createTracker() {
-    let known = [], fresh = [];
+    let known = [], fresh = [], lost = [], clock = 0, ids = 0;
     const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    // Furthest a ball can have rolled since it was last seen.
+    const reach = since => SAME + Math.min(1500, SPEED * Math.max(0, clock - since));
+
+    function follow(k, b) {
+      const dt = clock - k.seen;
+      if (gap(k.rest, b) > JITTER) {
+        if (dt > 0) { k.vx = (b.x - k.x) / dt; k.vy = (b.y - k.y) / dt; }
+        k.rest = { x: b.x, y: b.y }; k.moved = clock; k.moving = true; k.looks = 1;
+      } else if (k.moving && clock - k.moved >= SURE) { k.moving = false; k.vx = k.vy = 0; k.looks = 1; }
+      // Follow a rolling ball closely; average the looks at one that lies still.
+      const w = k.moving ? 1 : 1 / Math.min(6, ++k.looks);
+      k.x += (b.x - k.x) * w; k.y += (b.y - k.y) * w;
+      k.seen = clock; k.gone = k.hidden = null;
+    }
+    const start = (b, moving) => ({ id: ++ids, colour: b.colour, x: b.x, y: b.y, rest: { x: b.x, y: b.y }, vx: 0, vy: 0, looks: 1, seen: clock, moved: clock, moving, gone: null, hidden: null });
+
+    // Three places in a line, well apart: a ball rolling on, not a hand or a cue.
+    function straight(a, b, c) {
+      const p = gap(a, b), q = gap(b, c);
+      return p > R && q > R && ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / (p * q) > 0.97;
+    }
 
     // balls: what was seen. clear(x, y): true if there is plainly nothing but cloth there.
     // now: time of the picture in ms.
-    let clock = 0;
     function update(balls, clear, now = clock + 1000) {
       clock = now;
-      const pairs = balls.flatMap(b => known.filter(k => k.colour === b.colour).map(k => ({ b, k, d: gap(b, k) }))).filter(p => p.d < SAME).sort((a, b) => a.d - b.d);
       const seen = new Set(), used = new Set();
-      for (const { b, k } of pairs) {
-        if (seen.has(k) || used.has(b)) continue;
-        seen.add(k); used.add(b);
-        // Average the looks to steady the position, but follow a ball that was nudged.
-        const w = 1 / Math.min(6, ++k.looks);
-        k.x += (b.x - k.x) * w; k.y += (b.y - k.y) * w;
-        k.gone = k.hidden = null;
-      }
+      const match = pairs => {
+        for (const { b, k } of pairs.sort((p, q) => p.d - q.d)) if (!seen.has(k) && !used.has(b)) { seen.add(k); used.add(b); follow(k, b); }
+      };
+      // Balls that lie where they were come first, so that a passing ball cannot take their place.
+      const pair = (list, far) => list.flatMap(b => known.filter(k => k.colour === b.colour && !seen.has(k)).map(k => ({ b, k, d: far(k, b) }))).filter(p => p.d < Infinity);
+      match(pair(balls, (k, b) => gap(k, b) < SAME ? gap(k, b) : Infinity));
+      // Then balls that left their place, nearest to where they were heading.
+      const left = new Map(known.filter(k => !seen.has(k)).map(k => [k, clear(k.x, k.y)]));
+      // With all 15 reds in view none can be hidden, so their old places need not be clear.
+      const all = balls.filter(b => b.colour === 'red').length >= 15;
+      match(pair(balls.filter(b => !used.has(b)), (k, b) => {
+        const d = gap(k, b), dt = now - k.seen;
+        if (d > reach(k.seen) || (!left.get(k) && d > 4 * R && !(all && k.colour === 'red'))) return Infinity;
+        return Math.hypot(k.x + k.vx * dt - b.x, k.y + k.vy * dt - b.y);
+      }));
+
+      lost = lost.filter(k => now - k.seen < LOST);
       const next = [];
       for (const b of balls) {
         if (used.has(b)) continue;
-        const was = fresh.find(f => f.colour === b.colour && gap(f, b) < SAME / 2);
-        const f = { colour: b.colour, x: b.x, y: b.y, looks: was ? was.looks + 1 : 1, since: was ? was.since : now, from: was ? was.from : b };
-        // Slow rolling is not rest: it must still be where it was first seen.
-        if (gap(f.from, b) > SAME / 2) { f.from = b; f.since = now; f.looks = 1; }
-        if (now - f.since < SURE) { next.push(f); continue; }
-        // A ball at rest in a new place. There is only one of each colour.
+        // One that vanished for a moment, too blurred to see, needs only two looks.
+        const back = lost.filter(k => k.colour === b.colour).sort((p, q) => gap(p, b) - gap(q, b))[0];
+        const was = fresh.filter(f => f.colour === b.colour && gap(f, b) < (back || b.colour !== 'red' ? reach(f.seen) : SAME / 2)).sort((p, q) => gap(p, b) - gap(q, b))[0];
+        const f = { colour: b.colour, x: b.x, y: b.y, looks: was ? was.looks + 1 : 1, since: was ? was.since : now, first: was ? was.first : now, last: was, from: was ? was.from : b, seen: now };
+        // Without that, it must first lie still, or for a colour be followed for as long.
+        if (gap(f.from, b) > SAME / 2) { f.from = b; f.since = now; }
+        // A struck white is followed at once, though the cue now covers the place it left.
+        const old = b.colour === 'red' ? null : known.find(k => k.colour === b.colour);
+        const shot = was && old && straight(was.last || old, was, b);
+        if (was) was.last = null;
+        if (now - f.since < SURE && !shot && !(back && f.looks > 1) && !(b.colour !== 'red' && f.looks > 3 && now - f.first >= SURE)) { next.push(f); continue; }
+        // There is only one of each colour.
         if (b.colour !== 'red') known = known.filter(k => k.colour !== b.colour);
-        known.push({ colour: f.colour, x: f.x, y: f.y, looks: f.looks, gone: null, hidden: null }); seen.add(known[known.length - 1]);
+        const k = start(b, now - f.since < SURE);
+        if (old) k.id = old.id;
+        if (back) { lost.splice(lost.indexOf(back), 1); k.id = back.id; }
+        if (k.moving && was && now > was.seen) { k.vx = (b.x - was.x) / (now - was.seen); k.vy = (b.y - was.y) / (now - was.seen); }
+        known.push(k); seen.add(k);
       }
       fresh = next;
       known = known.filter(k => {
         if (seen.has(k)) return true;
-        if (known.some(o => seen.has(o) && gap(o, k) < 1.4 * R)) return false;   // another ball is there now
-        if (clear(k.x, k.y)) { k.gone ??= now; return now - k.gone < SURE; }
+        const drop = () => { lost.push(k); return false; };
+        if (known.some(o => seen.has(o) && gap(o, k) < 1.4 * R)) return drop();   // another ball is there now
+        if (left.has(k) ? left.get(k) : clear(k.x, k.y)) { k.gone ??= now; return now - k.gone < SURE || drop(); }
         k.gone = null; k.hidden ??= now;
         return now - k.hidden < FORGET;
       });
       const reds = known.filter(k => k.colour === 'red').sort((a, b) => (a.hidden !== null) - (b.hidden !== null) || b.looks - a.looks);
       if (reds.length > 15) { const drop = new Set(reds.slice(15)); known = known.filter(k => !drop.has(k)); }
-      return { balls: known.map(k => ({ colour: k.colour, x: k.x, y: k.y, hidden: k.hidden !== null || k.gone !== null })), moving: fresh.length > 0 || known.some(k => k.gone !== null) };
+      return {
+        balls: known.map(k => ({ id: k.id, colour: k.colour, x: k.x, y: k.y, moving: k.moving, hidden: k.hidden !== null && now - k.seen >= FADE })),
+        moving: fresh.length > 0 || known.some(k => k.moving || k.gone !== null),
+      };
     }
     // to(x, y): where a ball belongs after the table position has been corrected.
-    function move(to) { for (const b of [...known, ...fresh]) [b.x, b.y] = to(b.x, b.y); }
-    return { update, move, reset() { known = []; fresh = []; } };
+    function move(to) { for (const b of [...known, ...known.map(k => k.rest), ...fresh, ...lost]) [b.x, b.y] = to(b.x, b.y); }
+    return { update, move, reset() { known = []; fresh = []; lost = []; } };
   }
 
   const AGREE = 0.01;   // sightings of the table this close (in picture widths) are the same view
@@ -78,7 +124,7 @@
     let ends = { near: 0, far: 0 }, sightings = [], corners = null, locked = false, byHand = false, best = 0;
     let rack = null, shift = null, last = null, hue, clock = 0;
     // What the last look saw, so that the next one can stick to what changed.
-    let memory = null, checked = 0, changed = 0, unchecked = false;
+    let memory = null, checked = 0, changed = 0, unchecked = false, rolling = false;
     const cams = new Map();
     const drift = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
     const inPixels = (c, w, h) => c.map(([x, y]) => [x * w, y * h]);
@@ -149,7 +195,7 @@
       if (Math.max(ends.near, ends.far) < 12) { const b = S.findBaulk(img, plain); if (b.sure) ends[b.end]++; }
       if (!memory) memory = {};
       // Quick looks only follow what changes. Check everything once the table is quiet.
-      if (unchecked && (now - changed > QUIET || now - checked > CHECK)) memory.pixels = null;
+      if (unchecked && (now - changed > QUIET || (now - checked > CHECK && !rolling))) memory.pixels = null;
       const baulk = ends.far >= ends.near ? 'far' : 'near', found = S.detect(img, plain, memory);
       if (found.error) return other();
       hue = found.hue;
@@ -168,6 +214,7 @@
       const move = (x, y) => cam.unproject(...plain.project(x, y, R), R);
       const { balls, moving } = tracker.update(found.balls.map(q => { const [x, y] = move(q.x, q.y); return { ...q, x, y }; }),
         (x, y) => found.clear(...plain.unproject(...cam.project(x, y, R), R)), now);
+      rolling = moving;
       last = { balls, baulk, corners: inPixels(corners, width, height), shift, width, height };
       return { main: true, full: found.full, moving, locked, byHand, table: last };
     }
