@@ -32,3 +32,24 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 20px; pa
 @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } .map { max-width: 380px; width: 100%; margin: 0 auto; } }
 #linesRow { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 10px; cursor: pointer; }
 #linesRow[hidden] { display: none; }
+#link { display: flex; gap: 8px; flex: 1 1 340px; max-width: 560px; }
+#url { flex: 1; min-width: 0; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; }
+#url:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#player, #faded, #overlay { display: none; }
+.video #overlay { display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+/* Only the handles catch the pointer, so the player's own controls keep working. */
+#handles { display: none; position: absolute; inset: 0; pointer-events: none; }
+.video #handles { display: block; }
+#handles.dragging { pointer-events: auto; cursor: grabbing; }
+#handles button { position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px; padding: 0; border: 0; border-radius: 50%; background: none; pointer-events: auto; touch-action: none; cursor: grab; }
+#handles button::after { content: ""; position: absolute; inset: 8px; border: 1.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000; }
+#handles button:active { cursor: grabbing; }
+#handles[hidden] { display: none !important; }
+#linesRow:has(:disabled) { opacity: .6; cursor: default; }
+/* The player is captured, so it keeps the exact shape of the video. Capturing it without
+   the lines drawn on top needs it isolated, and the lines kept outside it. */
+.video #player { display: block; isolation: isolate; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+#player iframe { display: block; width: 100%; height: 100%; border: 0; }
+.video #stage { border: 0; border-radius: 0; min-height: 0; }
+.video #photo, .video #empty, .video .tools > :not(#faded):not(.saves) { display: none; }
+.video #faded { display: block; color: var(--soft); }

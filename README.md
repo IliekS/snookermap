@@ -1,8 +1,23 @@
 # Snookermap
 
-Turns a snooker broadcast screenshot into a 2D table. No AI model, no dependencies, nothing uploaded.
+Turns a snooker broadcast into a 2D table, from a YouTube link as it plays or from a screenshot. No AI model, no dependencies, nothing uploaded.
 
-Open `index.html` in a browser, then open, drop or paste a full, uncropped frame from the main camera.
+## From a YouTube link
+
+1. Run `python -m http.server 8123 --bind 127.0.0.1` in this folder and open http://localhost:8123 in Chrome or Edge on a computer. (YouTube does not play inside a page opened as a file.)
+2. Paste the link, choose **Play and map**, then allow the browser to share this tab.
+
+A web page may not read an embedded YouTube video directly, so the page captures its own tab, cropped to the player. The picture is used in the page and then discarded; nothing is recorded or sent. Videos whose owner has blocked embedding cannot be used.
+
+The table changes once balls have stopped. Close-ups and other cameras are ignored, balls hidden by a player stay where they were last seen (faded), and the positions calibrate themselves whenever a full rack is shown. Keep the tab in front and the pointer off the player, because its controls cover the picture.
+
+The table position is worked out once per video and then stays fixed, because the main camera does not move. If the outline is off, drag its four corners over the video (or focus one and use the arrow keys; Shift moves further). Pausing makes this easier. Corners set by hand are kept until you open another link or choose **Find table again**. If no table is found, choose **Set corners by hand**.
+
+**Show lines** turns the table lines and ball rings over the video on or off. They disappear while another camera is showing. Over a video this needs Chrome or Edge 132 or newer, which can capture the player without the lines on top.
+
+## From a screenshot
+
+Open, drop or paste a full, uncropped frame from the main camera. This also works by opening `index.html` directly.
 
 1. Check the four corner handles. They belong where the edges (noses) of the cushions would meet, not on the pockets. The yellow lines show where the baulk line, D and spots should be; if they land on the real ones, the corners are right.
 2. Fix any mistakes by dragging balls, changing their colour, or adding and removing them.
@@ -12,6 +27,8 @@ Open `index.html` in a browser, then open, drop or paste a full, uncropped frame
 
 - `src/camera.js` works out the camera from the corners and the known table size, and places each ball at its real height above the cloth.
 - `src/detect.js` finds the table, using the side cushions, far cushion and baulk line to work out where the near cushion must be, then models the cloth colour, then looks for discs of the size a ball should be at each spot. Clustered reds are fitted together. A green ball the same colour as the cloth is found by its reflection and shading.
+- `src/tracker.js` rejects other camera views and turns many looks at the table into one steady set of balls. `src/worker.js` runs it in the background.
+- `src/video.js` plays the YouTube link and captures the player.
 - `src/demo.js` draws synthetic frames for the example button and the test.
 
 ## Calibrating positions
@@ -26,6 +43,7 @@ Clear it before switching to another broadcast.
 
 - `node test/real.js` scores detection on the real broadcast stills in `screenshots/`, against `labels.json` (ball centres in pixels, labelled by eye). Add `tune`, `check`, `fresh` or `cushion` or `rack` to run one group.
 - `node test/calibration.js` calibrates on one still and measures how far colours are from their spots in others from the same broadcast.
+- `node test/video.js` checks that frames in a row become one steady table.
 - `node test/accuracy.js` measures position error in millimetres on synthetic frames, where the truth is known exactly.
 
 | Stills | Balls right | False balls | Wrong colour |

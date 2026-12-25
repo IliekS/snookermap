@@ -4,6 +4,8 @@
   const S = Snooker, { W, L, R, BAULK, D, BLACK, NOSE } = S.TABLE;
   const $ = id => document.getElementById(id);
   const photo = $('photo'), table = $('table'), pc = photo.getContext('2d'), tc = table.getContext('2d');
+  const overlay = $('overlay');
+  let ink = pc;                 // the canvas that lines are being drawn on
   const FILL = { red: '#c4161c', white: '#f5f1e3', yellow: '#f0c419', green: '#0c5a45', brown: '#7a431d', blue: '#1f57c3', pink: '#ee8fa5', black: '#17181b' };
   const NAMES = Object.keys(FILL);
 
@@ -11,9 +13,10 @@
   const state = { img: null, source: null, corners: null, cam: null, balls: [], baulk: 'near', picked: null, adding: null, edited: false, name: 'screenshot', shift: null, shiftFrom: '', view: null };
   let drag = null;
 
-  const say = text => { $('status').textContent = text; };
+  const say = text => { const s = $('status'); if (s.textContent !== text) s.textContent = text; };
 
   function load(source, width, height, name) {
+    if (document.body.classList.contains('video')) { app.onPicture(); app.videoMode(false); }
     // Very large pictures are slow and gain nothing: broadcast video is at most this wide.
     const k = Math.min(1, 1920 / width);
     const c = document.createElement('canvas');
@@ -100,9 +103,9 @@
   function draw() { drawPhoto(); drawTable(); syncButtons(); }
 
   function path(points) {
-    pc.beginPath();
-    points.forEach(([x, y, z], i) => { const p = state.cam.project(x, y, z || 0); i ? pc.lineTo(...p) : pc.moveTo(...p); });
-    pc.stroke();
+    ink.beginPath();
+    points.forEach(([x, y, z], i) => { const p = state.cam.project(x, y, z || 0); i ? ink.lineTo(...p) : ink.moveTo(...p); });
+    ink.stroke();
   }
 
   const px = () => photo.width / (photo.clientWidth || photo.width);   // picture pixels per screen pixel
@@ -112,13 +115,7 @@
     pc.drawImage(state.source, 0, 0);
     if (!state.cam || !$('lines').checked) return;
     const s = px();
-    drawLines(s);
-    for (const b of state.balls) {
-      const [u, v] = state.cam.project(b.x, b.y, R), r = state.cam.ballRadius(b.x, b.y);
-      pc.beginPath(); pc.arc(u, v, r + s, 0, 7);
-      pc.lineWidth = (b === state.picked ? 4 : 2.5) * s; pc.strokeStyle = '#fff'; pc.stroke();
-      pc.lineWidth = (b === state.picked ? 2.5 : 1.2) * s; pc.strokeStyle = FILL[b.colour]; pc.stroke();
-    }
+    drawMarks(pc, s);
     for (const [x, y] of state.corners) {
       pc.beginPath(); pc.arc(x, y, 7 * s, 0, 7);
       pc.lineWidth = 2 * s; pc.strokeStyle = '#000'; pc.stroke();
@@ -127,13 +124,43 @@
     if (drag && drag.corner !== undefined) magnify(...state.corners[drag.corner], s);
   }
 
+  // The same lines over the playing video. Nothing is drawn while another camera is on,
+  // unless the corners are being placed by hand.
+  function drawOverlay() {
+    const g = overlay.getContext('2d'), scale = window.devicePixelRatio || 1, w = Math.round(overlay.clientWidth * scale), h = Math.round(overlay.clientHeight * scale);
+    if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, w, h);
+    const show = (state.live || state.placing) && state.cam && $('lines').checked && !$('lines').disabled;
+    $('handles').hidden = !show;
+    if (!show) return;
+    [...$('handles').children].forEach((b, i) => { b.style.left = 100 * state.corners[i][0] / photo.width + '%'; b.style.top = 100 * state.corners[i][1] / photo.height + '%'; });
+    g.setTransform(w / photo.width, 0, 0, h / photo.height, 0, 0);
+    const s = photo.width / (overlay.clientWidth || photo.width);
+    drawMarks(g, s);
+    if (drag && drag.handle && state.frame && state.frame.videoWidth) magnify(...state.corners[drag.corner], s, state.frame, state.frame.videoWidth / photo.width);
+  }
+
+  // Table lines and a ring around each ball.
+  function drawMarks(g, s) {
+    ink = g;
+    drawLines(s);
+    for (const b of state.balls) {
+      ink.globalAlpha = b.hidden ? 0.45 : 1;
+      const [u, v] = state.cam.project(b.x, b.y, R), r = state.cam.ballRadius(b.x, b.y);
+      ink.beginPath(); ink.arc(u, v, r + s, 0, 7);
+      ink.lineWidth = (b === state.picked ? 4 : 2.5) * s; ink.strokeStyle = '#fff'; ink.stroke();
+      ink.lineWidth = (b === state.picked ? 2.5 : 1.2) * s; ink.strokeStyle = FILL[b.colour]; ink.stroke();
+    }
+    ink.globalAlpha = 1;
+  }
+
   // Table outline and markings, as predicted from the corners.
   function drawLines(s) {
-    pc.lineWidth = 1.5 * s; pc.strokeStyle = 'rgba(255,255,255,.85)';
+    ink.lineWidth = 1.5 * s; ink.strokeStyle = 'rgba(255,255,255,.85)';
     const nose = [[0, L], [W, L], [W, 0], [0, 0]].map(([x, y], i) => state.shift ? [x + state.shift[i][0], y + state.shift[i][1], NOSE] : [x, y, NOSE]);
     path([...nose, nose[0]]);
     // Markings predicted from the corners. They should land on the real ones.
-    pc.strokeStyle = 'rgba(255,220,80,.8)'; pc.lineWidth = s;
+    ink.strokeStyle = 'rgba(255,220,80,.8)'; ink.lineWidth = s;
     const at = (x, y) => state.baulk === 'near' ? [x, y] : [W - x, L - y];
     path([at(0, BAULK), at(W, BAULK)]);
     path(Array.from({ length: 31 }, (_, i) => at(W / 2 + D * Math.cos(Math.PI * i / 30), BAULK - D * Math.sin(Math.PI * i / 30))));
@@ -143,17 +170,17 @@
   }
 
   // Close-up of the corner being dragged, kept away from the pointer.
-  function magnify(x, y, s) {
+  function magnify(x, y, s, source = state.source, k = 1) {
     const r = 62 * s, zoom = 5 * s, cx = Math.min(photo.width - r - 6 * s, Math.max(r + 6 * s, x + (x < photo.width / 2 ? 1 : -1) * 110 * s)), cy = Math.min(photo.height - r - 6 * s, Math.max(r + 6 * s, y));
-    pc.save();
-    pc.beginPath(); pc.arc(cx, cy, r, 0, 7); pc.clip();
-    pc.fillStyle = '#000'; pc.fillRect(cx - r, cy - r, 2 * r, 2 * r);
-    pc.imageSmoothingEnabled = false;
-    pc.drawImage(state.source, x - r / zoom, y - r / zoom, 2 * r / zoom, 2 * r / zoom, cx - r, cy - r, 2 * r, 2 * r);
-    pc.strokeStyle = 'rgba(255,255,255,.9)'; pc.lineWidth = s;
-    pc.beginPath(); pc.moveTo(cx - r, cy); pc.lineTo(cx + r, cy); pc.moveTo(cx, cy - r); pc.lineTo(cx, cy + r); pc.stroke();
-    pc.restore();
-    pc.beginPath(); pc.arc(cx, cy, r, 0, 7); pc.lineWidth = 2 * s; pc.strokeStyle = '#fff'; pc.stroke();
+    ink.save();
+    ink.beginPath(); ink.arc(cx, cy, r, 0, 7); ink.clip();
+    ink.fillStyle = '#000'; ink.fillRect(cx - r, cy - r, 2 * r, 2 * r);
+    ink.imageSmoothingEnabled = false;
+    ink.drawImage(source, (x - r / zoom) * k, (y - r / zoom) * k, 2 * r / zoom * k, 2 * r / zoom * k, cx - r, cy - r, 2 * r, 2 * r);
+    ink.strokeStyle = 'rgba(255,255,255,.9)'; ink.lineWidth = s;
+    ink.beginPath(); ink.moveTo(cx - r, cy); ink.lineTo(cx + r, cy); ink.moveTo(cx, cy - r); ink.lineTo(cx, cy + r); ink.stroke();
+    ink.restore();
+    ink.beginPath(); ink.arc(cx, cy, r, 0, 7); ink.lineWidth = 2 * s; ink.strokeStyle = '#fff'; ink.stroke();
   }
 
   const RAIL = 130, FULL_W = W + 2 * RAIL, FULL_L = L + 2 * RAIL;
@@ -181,11 +208,13 @@
     }
     for (const b of state.balls) {
       const [u, v] = toMap(b.x, b.y);
+      tc.globalAlpha = b.hidden ? 0.45 : 1;
       tc.beginPath(); tc.arc(u, v, R, 0, 7);
       tc.fillStyle = FILL[b.colour]; tc.fill();
       tc.lineWidth = 3; tc.strokeStyle = 'rgba(0,0,0,.55)'; tc.stroke();
       if (b === state.picked) { tc.beginPath(); tc.arc(u, v, R + 16, 0, 7); tc.lineWidth = 9; tc.strokeStyle = '#fff'; tc.stroke(); }
     }
+    tc.globalAlpha = 1;
   }
 
   function sizeTable() {
@@ -222,7 +251,7 @@
   const tableSpot = e => { const [u, v] = pointer(table, e), k = FULL_W / table.width; return fromMap(u * k, v * k); };
 
   function press(canvas, spot, e) {
-    if (!state.cam) return;
+    if (!state.cam || document.body.classList.contains('video')) return;
     if (canvas === photo && $('lines').checked) {   // no dragging corners that cannot be seen
       const p = pointer(photo, e), i = state.corners.findIndex(c => Math.hypot(c[0] - p[0], c[1] - p[1]) < 14 * px());
       if (i >= 0) {
@@ -286,6 +315,48 @@
     $('palette').append(b);
   }
 
+  // Corner handles over the video. They sit above the player, which cannot be drawn on.
+  function setCorner(i, x, y) {
+    state.corners = state.corners.map((c, k) => k === i ? [Math.min(photo.width, Math.max(0, x)), Math.min(photo.height, Math.max(0, y))] : c);
+    recalibrate(); drawTable(); drawOverlay();
+  }
+  const sendCorners = () => app.onCorners(state.corners.map(([x, y]) => [x / photo.width, y / photo.height]));
+  ['far left', 'far right', 'near right', 'near left'].forEach((name, i) => {
+    const b = document.createElement('button');
+    let keyed = 0;
+    b.setAttribute('aria-label', `Table corner, ${name}. Move it with the arrow keys`);
+    b.onpointerdown = e => {
+      const p = pointer(overlay, e), k = photo.width / overlay.width, [x, y] = state.corners[i];
+      drag = { handle: true, corner: i, dx: x - p[0] * k, dy: y - p[1] * k, k, moved: false };
+      // The player would take the pointer as soon as it left the handle, so cover it.
+      $('handles').classList.add('dragging'); drawOverlay();
+    };
+    b.onkeydown = e => {
+      const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const s = photo.width / overlay.clientWidth * (e.shiftKey ? 10 : 1), [x, y] = state.corners[i];
+      setCorner(i, x + step[0] * s, y + step[1] * s);
+      clearTimeout(keyed); keyed = setTimeout(sendCorners, 400);
+    };
+    $('handles').append(b);
+  });
+
+  addEventListener('pointermove', e => {
+    if (!drag || !drag.handle) return;
+    if (!e.buttons) return dropHandle();   // released somewhere this page could not see
+    const p = pointer(overlay, e);
+    drag.moved = true;
+    setCorner(drag.corner, p[0] * drag.k + drag.dx, p[1] * drag.k + drag.dy);
+  });
+  function dropHandle() {
+    if (!drag || !drag.handle) return;
+    const moved = drag.moved;
+    drag = null; $('handles').classList.remove('dragging'); drawOverlay();
+    if (moved) sendCorners();
+  }
+  for (const type of ['pointerup', 'pointercancel', 'blur']) addEventListener(type, dropHandle);
+
   function removePicked() {
     if (!state.picked) return;
     state.balls = state.balls.filter(b => b !== state.picked);
@@ -303,7 +374,7 @@
   $('file').onchange = e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; };
   $('remove').onclick = removePicked;
   $('detect').onclick = detect;
-  $('lines').onchange = drawPhoto;
+  $('lines').onchange = () => { drawPhoto(); drawOverlay(); };
   $('spots').onclick = calibrateFromSpots;
   $('unspot').onclick = clearCalibration;
   $('flip').onclick = () => { state.baulk = state.baulk === 'near' ? 'far' : 'near'; draw(); };
@@ -339,6 +410,49 @@
     if (e.key === 'Delete' || e.key === 'Backspace') removePicked();
     if (e.key === 'Escape') { state.picked = state.adding = null; draw(); }
   });
-  addEventListener('resize', () => { sizeTable(); drawPhoto(); });
+  addEventListener('resize', () => { sizeTable(); drawPhoto(); drawOverlay(); });
   sizeTable(); syncButtons();
+
+  // --- Used by video.js ------------------------------------------------------
+
+  const app = window.SnookermapApp = {
+    say,
+    onPicture() {},
+    onCorners() {},
+    setFrame(video) { state.frame = video; $('byHand').hidden = !video || !!state.cam; $('refind').hidden = !video || !state.cam; },
+    dragging: () => !!(drag && drag.handle),
+    placing: () => !!state.placing,
+    placed() { if (state.placing) { state.placing = false; drawOverlay(); } },
+    // Starts from a typical camera view, for videos where the table is not found.
+    placeCorners() {
+      const v = state.frame;
+      if (!v || !v.videoWidth) return;
+      const k = Math.min(1, 1280 / v.videoWidth), w = photo.width = Math.round(v.videoWidth * k), h = photo.height = Math.round(v.videoHeight * k);
+      state.corners = [[0.33, 0.25], [0.67, 0.25], [0.8, 0.85], [0.2, 0.85]].map(([x, y]) => [x * w, y * h]);
+      state.placing = true; state.baulk = 'far'; $('lines').checked = true;
+      recalibrate(); drawTable(); syncButtons(); app.setFrame(v); drawOverlay();
+    },
+    forget() {
+      Object.assign(state, { balls: [], cam: null, shift: null, live: false, placing: false });
+      drawTable(); syncButtons(); app.setFrame(state.frame); drawOverlay();
+    },
+    videoMode(on, name) {
+      document.body.classList.toggle('video', on);
+      Object.assign(state, { balls: [], cam: null, picked: null, adding: null, shift: null, shiftFrom: '', view: null });
+      state.live = state.placing = false; drag = null; $('handles').classList.remove('dragging');
+      $('linesRow').hidden = !on; $('lines').disabled = false; $('linesRow').title = '';
+      if (on) { state.name = name; state.source = null; $('stage').classList.remove('loaded'); }
+      sizeTable(); syncButtons(); drawOverlay();
+    },
+    // Old browsers would capture the lines along with the video.
+    noLines() { $('lines').disabled = true; $('linesRow').title = 'Lines over the video need Chrome or Edge 132 or newer'; drawOverlay(); },
+    // Off while the picture shows something other than the table that was found.
+    setLive(on) { if (state.live !== on) { state.live = on; drawOverlay(); } },
+    showTable({ balls, baulk, corners, shift, width, height }) {
+      if (!state.cam) setTimeout(() => app.setFrame(state.frame));
+      if (photo.width !== width || photo.height !== height) { photo.width = width; photo.height = height; }
+      Object.assign(state, { balls, baulk, corners, shift, cam: S.calibrate(corners, width, height, { shift }) });
+      drawTable(); drawOverlay(); syncButtons();
+    },
+  };
 })();

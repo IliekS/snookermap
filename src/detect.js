@@ -332,7 +332,7 @@
 
     const fit = {};
     for (const c of [...COLOURS, 'red']) fit[c] = new Float32Array(w * h);
-    const lip = new Uint8Array(w * h), glare = new Uint8Array(w * h), solid = new Uint8Array(w * h), under = new Float32Array(w * h), dark = new Uint8Array(w * h), bright = new Uint8Array(w * h), luma = new Float32Array(w * h), shine = new Float32Array(w * h);
+    const plain = new Uint8Array(w * h), lip = new Uint8Array(w * h), glare = new Uint8Array(w * h), solid = new Uint8Array(w * h), under = new Float32Array(w * h), dark = new Uint8Array(w * h), bright = new Uint8Array(w * h), luma = new Float32Array(w * h), shine = new Float32Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x, k = 4 * ((y + y0) * width + x + x0);
       // The near cushion stands in front of balls that touch it and hides their lower part.
@@ -351,7 +351,7 @@
       // What may appear on a shaded underside: anything but normally lit cloth.
       under[i] = Math.max(ramp(v, 0.8, 0.55), ramp(diff, 0.06, 0.16)) * 0.9;
       dark[i] = v < 0.42 ? 1 : 0;
-      if (diff < 0.04 && v > 0.42) continue;
+      if (diff < 0.04 && v > 0.42) { plain[i] = 1; continue; }
       solid[i] = diff >= 0.15 || v < 0.2 ? 1 : 0; bright[i] = v > 0.9 ? 1 : 0;
       glare[i] = s < 0.6 && v > 1 && shine[i] > 0.55 ? 1 : 0;
       const hue = turn(ph), shift = ph - clothHueAt;
@@ -626,6 +626,11 @@
     return {
       balls: balls.map(b => ({ colour: b.colour, x: b.x, y: b.y, score: Math.round(100 * clamp01(b.score)) / 100 })),
       error: null,
+      // True when nothing but cloth shows where a ball at (x, y) would be.
+      clear(x, y) {
+        const [u, v] = cam.project(x, y, R), at = sample({ u: u - x0, v: v - y0, r: cam.ballRadius(x, y) }).filter(i => i >= 0 && !lip[i]);
+        return at.length > DISC.length * 0.4 && at.filter(i => plain[i]).length > at.length * 0.8;
+      },
     };
 
     // Final position from the ball's upper outline, which is sharp against the cloth.
@@ -891,5 +896,31 @@
     return { end: far > near ? 'far' : 'near', sure: Math.abs(far - near) > 6 };
   }
 
-  Object.assign(S, { findTable, detect, findBaulk, COLOURS });
+  // 0..1: how far a picture shows the table exactly where the camera says it is, with
+  // cloth just inside the cushions and none just outside the rails. The weakest edge
+  // counts, with some allowance because a player may cover part of one.
+  function tableFit(img, cam) {
+    const { W, L, NOSE } = TABLE, { data, width, height } = img, hue = clothHue(img), IN = [40, 90], OUT = [130, 200];
+    if (hue === null) return 0;
+    const cloth = (x, y) => {
+      const [u, v] = cam.project(x, y, NOSE).map(Math.round);
+      if (u < 0 || v < 0 || u >= width || v >= height) return null;
+      const i = 4 * (v * width + u), [h, s, b] = hsv(data[i], data[i + 1], data[i + 2]);
+      return Math.abs(h - hue) < 20 && s > 0.25 && b > 30;
+    };
+    const edges = [t => d => [-d, t * L], t => d => [W + d, t * L], t => d => [t * W, L + d], t => d => [t * W, -d]];
+    const part = edges.map(at => {
+      let inside = 0, seenIn = 0, outside = 0, seenOut = 0;
+      for (let k = 1; k < 40; k++) {
+        const t = k / 40;
+        if (Math.abs(t - 0.5) < 0.04) continue;   // the middle pockets
+        for (const d of IN) { const c = cloth(...at(t)(-d)); if (c !== null) { seenIn++; inside += c; } }
+        for (const d of OUT) { const c = cloth(...at(t)(d)); if (c !== null) { seenOut++; outside += !c; } }
+      }
+      return seenIn < 20 ? 0 : Math.min(inside / seenIn, seenOut ? outside / seenOut : 1);
+    }).sort((a, b) => a - b);
+    return Math.min(part[1], part[0] + 0.3);
+  }
+
+  Object.assign(S, { findTable, detect, findBaulk, tableFit, COLOURS });
 })(globalThis);
