@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snookermap</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Snookermap</h1>
+  <div class="actions">
+    <button id="open" class="primary">Open screenshot</button>
+    <button id="example">Try an example</button>
+    <input id="file" type="file" accept="image/*" hidden>
+  </div>
+</header>
+
+<main>
+  <section class="photo" aria-label="Screenshot">
+    <div id="stage">
+      <canvas id="photo"></canvas>
+      <div id="empty">
+        <p><strong>Drop a screenshot here, or paste one with Ctrl+V</strong></p>
+        <p>Use the full video frame from the main camera, without cropping it. The picture stays on your computer.</p>
+      </div>
+    </div>
+    <label id="linesRow" hidden><input id="lines" type="checkbox" checked> Show lines</label>
+    <p id="status" role="status"></p>
+  </section>
+
+  <section class="map" aria-label="2D table">
+    <canvas id="table"></canvas>
+    <div class="tools">
+      <div id="palette" role="group" aria-label="Ball colour"></div>
+      <p id="hint">Drag a ball to move it. Pick a colour to add a ball.</p>
+      <div class="row">
+        <button id="remove" disabled>Remove ball</button>
+        <button id="detect" disabled>Detect again</button>
+        <button id="flip" disabled>Swap baulk end</button>
+      </div>
+      <div class="row">
+        <button id="spots" disabled>Calibrate from rack</button>
+        <button id="unspot" hidden>Clear calibration</button>
+      </div>
+      <p id="calibration">For exact positions, open a picture taken just after the referee has set up the balls, before the break, and calibrate. Later pictures from the same broadcast will use it.</p>
+      <div class="row">
+        <button id="savePng" disabled>Save table image</button>
+        <button id="saveJson" disabled>Save positions</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="src/camera.js"></script>
+<script src="src/detect.js"></script>
+<script src="src/demo.js"></script>
+<script src="src/app.js"></script>
+</body>
+</html>
