@@ -6,6 +6,7 @@
   const $ = id => document.getElementById(id), app = window.SnookermapApp;
   const PAUSE = 30, WIDTH = 1280;     // ms between looks; widest picture used
   const STILL = 2000;   // ms without any change before a picture counts as paused
+  const IDLE = 500;     // ms between looks at a paused picture, once the table has been placed
   const HOW = 'Pause on the main camera view, then drag the four corners to where the cushion edges meet.';
   const CUT = 30;       // average brightness change (0-255) that means another camera
   let stream = null, worker = null, session = 0, embedError = false, captionsOff = false;
@@ -87,8 +88,7 @@
     v.muted = true; v.srcObject = s; v.play();
     worker = new Worker('src/worker.js');
     worker.onerror = e => app.say('The table finder stopped: ' + e.message);
-    let before = null, still = 0, fixed = false, id = 0, asked = null, shown = null;
-    // A paused picture is not looked at again unless something about the table changed.
+    let before = null, still = 0, last = 0, fixed = false, id = 0, asked = null, shown = null;
     nudge = () => { before = null; still = 0; worker.postMessage({ corners: hand, rev: ++rev }); };
     if (hand) nudge();
     app.setFrame(v);
@@ -98,7 +98,7 @@
     const differ = (a, b) => { let d = 0; for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]); return d / (a.length / 2); };
     // One small ball rolling changes only a spot or two of the picture.
     const stirs = (a, b) => { for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) > 16) return true; return false; };
-    // Do not wait for the next look: take the lines away as soon as the camera cuts.
+    // Do not wait for the next look: take the ball rings away as soon as the camera cuts.
     const cuts = setInterval(() => {
       if (!active()) return clearInterval(cuts);
       if (shown && v.videoWidth) app.setLive(differ(glance(), shown) < CUT);
@@ -107,15 +107,15 @@
     const grab = () => {
       if (!active()) return;
       if (!v.videoWidth || v.videoWidth < 200) return setTimeout(grab, PAUSE);
-      // Nothing new to learn from a paused picture, once the table has been placed.
+      // Keep searching a paused picture, but less often. Any change is still seen at once.
       const now = glance();
       const time = performance.now();
       if (!before || differ(now, before) >= 0.15 || stirs(now, before)) { before = now; still = time; }
-      if (time - still > (fixed ? STILL : 5 * STILL)) return setTimeout(grab, PAUSE);
+      if (fixed && time - still > STILL && time - last < IDLE) return setTimeout(grab, PAUSE);
       const k = Math.min(1, WIDTH / v.videoWidth), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
       g.drawImage(v, 0, 0, w, h);
-      asked = now;
+      asked = now; last = time;
       const pixels = g.getImageData(0, 0, w, h).data.buffer;
       worker.postMessage({ id: ++id, time, pixels, width: w, height: h }, [pixels]);
     };

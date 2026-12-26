@@ -56,17 +56,56 @@
     return { m, c: (sb - m * sa) / n, support: n / pts.length };
   }
 
+  // Up to `most` different lines through points [a, b], as b = m*a + c. An edge that a
+  // player partly covers may only be the second or third best supported line.
+  function lineChoices(pts, tol, most) {
+    const out = [], enough = Math.max(8, pts.length * 0.12);
+    for (let left = pts; out.length < most && left.length >= enough;) {
+      const n = left.length;
+      let best = null;
+      for (const part of [0.15, 0.3, 0.5, 0.8]) for (let k = 0; k < 60; k++) {
+        const i = Math.floor((n - 1) * (1 - part) * k / 59), p = left[i], q = left[Math.min(n - 1, i + Math.floor(n * part))];
+        if (Math.abs(p[0] - q[0]) < 8) continue;
+        const m = (q[1] - p[1]) / (q[0] - p[0]), c = p[1] - m * p[0];
+        let hits = 0;
+        for (const t of left) if (Math.abs(t[1] - m * t[0] - c) < tol) hits++;
+        if (!best || hits > best.hits) best = { m, c, hits };
+      }
+      if (!best || best.hits < enough) break;
+      let use = left;
+      for (let round = 0; round < 2; round++) {
+        let sa = 0, sb = 0, saa = 0, sab = 0, k = 0;
+        for (const [a, b] of left) if (Math.abs(b - best.m * a - best.c) < tol) { sa += a; sb += b; saa += a * a; sab += a * b; k++; }
+        const den = k * saa - sa * sa;
+        if (!den || k < 8) break;
+        const m = (k * sab - sa * sb) / den;
+        best = { m, c: (sb - m * sa) / k };
+      }
+      out.push(best);
+      use = left.filter(([a, b]) => Math.abs(b - best.m * a - best.c) >= tol);
+      if (use.length === left.length) break;
+      left = use;
+    }
+    return out;
+  }
+
   // The four cushion-nose corners, for an end-on camera view.
   function findTable(img) {
     const { data, width, height } = img, hue = clothHue(img);
     if (hue === null) return null;
     const step = Math.max(1, Math.round(width / 960));
     const w = Math.floor(width / step), h = Math.floor(height / step);
-    const mask = new Uint8Array(w * h);
+    const mask = new Uint8Array(w * h), bright = new Uint8Array(w * h), hist = new Float64Array(256);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = 4 * (y * step * width + x * step), [ph, s, v] = hsv(data[i], data[i + 1], data[i + 2]);
-      if (Math.abs(ph - hue) < 20 && s > 0.25 && v > 30) mask[y * w + x] = 1;
+      if (Math.abs(ph - hue) < 20 && s > 0.25) { bright[y * w + x] = v; if (v > 20) hist[v | 0]++; }
     }
+    // Dark pictures have dark cloth, so judge brightness by what this cloth is like.
+    let half = hist.reduce((a, n) => a + n, 0) / 2, typical = 0;
+    while (typical < 255 && (half -= hist[typical]) > 0) typical++;
+    const dim = Math.min(30, 0.27 * typical);
+    for (let i = 0; i < w * h; i++) mask[i] = bright[i] > dim ? 1 : 0;
+    const isCloth = (u, v) => { const x = Math.floor(u / step), y = Math.floor(v / step); return x >= 0 && y >= 0 && x < w && y < h ? mask[y * w + x] : null; };
     // Largest connected region of cloth.
     const label = new Int32Array(w * h), stack = [];
     let bestId = 0, bestN = 0, id = 0;
@@ -93,33 +132,72 @@
       for (let y = 0; y < h; y++) if (label[y * w + x] === bestId) { if (a < 0) a = y; b = y; }
       if (a >= 0) { top.push([x, a]); bottom.push([x, b + 1]); }
     }
-    let [l, r, t, b] = [left, right, top, bottom].map(p => robustLine(p, 2));
-    if (!l || !r || !t || !b) return null;
-    // From the main camera the side cushions lean inwards about equally. If they do not,
-    // a player is hiding part of one: use the far part of it, which is seldom hidden.
-    if (Math.abs(l.m + r.m) > 0.1) {
-      const part = pts => [0.4, 0.55, 0.7].map(k => robustLine(pts.filter(p => p[0] < pts[0][0] + k * (pts[pts.length - 1][0] - pts[0][0])), 1)).filter(q => q && q.support > 0.6);
-      let best = null;
-      for (const [L1, R1] of [...part(left).map(q => [q, r]), ...part(right).map(q => [l, q])]) {
-        const lean = Math.abs(L1.m + R1.m);
-        if (L1.m < 0 && R1.m > 0 && lean < 0.06 && (!best || lean < best.lean)) best = { lean, l: L1, r: R1 };
-      }
-      if (best) ({ l, r } = best);
-    }
     // Side lines are x = m*y + c, end lines are y = m*x + c.
     const meet = (side, end) => {
       const y = (end.m * side.c + end.c) / (1 - end.m * side.m);
       return [(side.m * y + side.c) * step, y * step];
     };
-    const outer = [meet(l, t), meet(r, t), meet(r, b), meet(l, b)];
+    // How well an edge separates cloth from the rest. A player may cover cloth inside it,
+    // but cloth outside it means it is not the edge.
+    const support = (p, q, middle) => {
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, off = 2.5 * step;
+      let nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len, sum = 0, n = 0;
+      if ((middle[0] - p[0]) * nx + (middle[1] - p[1]) * ny < 0) { nx = -nx; ny = -ny; }
+      for (let k = 2; k <= 48; k++) {
+        const f = k / 50, u = p[0] + (q[0] - p[0]) * f, v = p[1] + (q[1] - p[1]) * f;
+        const inside = isCloth(u + nx * off, v + ny * off), outside = isCloth(u - nx * off, v - ny * off);
+        if (inside === null) { sum -= 0.5; n++; continue; }
+        n++; sum += outside ? -2 : inside ? 1 : 0;
+      }
+      return sum / n;
+    };
+    // Of all combinations, the one that looks most like a table seen from the main camera.
+    const [ls, rs, ts, bs] = [left, right, top, bottom].map(p => lineChoices(p, 2, 4)), tries = [];
+    // From behind the table the side cushions mirror each other, so one that is mostly
+    // hidden can be placed with the slope of the other and the little of it that shows.
+    const mirrored = (pts, m) => {
+      const at = new Map(), out = [];
+      for (const [a, b] of pts) { const k = Math.round((b - m * a) / 2); at.set(k, (at.get(k) || 0) + 1); }
+      const hits = k => (at.get(k - 1) || 0) + (at.get(k) || 0) + (at.get(k + 1) || 0);
+      for (const k of [...at.keys()].sort((p, q) => hits(q) - hits(p))) {
+        if (hits(k) < pts.length * 0.08 || out.length > 1) break;
+        if (!out.every(o => Math.abs(o.k - k) > 3)) continue;
+        // Where enough of it shows, follow what is there instead.
+        let q = { m, c: 2 * k, k };
+        for (const tol of [4, 2.5, 1.5]) {
+          const on = pts.filter(([a, b]) => Math.abs(b - q.m * a - q.c) < tol), n = on.length;
+          if (n < pts.length * 0.15 || on[n - 1][0] - on[0][0] < pts.length * 0.2) break;
+          const ma = on.reduce((t, p) => t + p[0], 0) / n, mb = on.reduce((t, p) => t + p[1], 0) / n;
+          const slope = on.reduce((t, p) => t + (p[0] - ma) * (p[1] - mb), 0) / on.reduce((t, p) => t + (p[0] - ma) ** 2, 0);
+          if (Math.abs(slope - m) > 0.06) break;
+          q = { m: slope, c: mb - slope * ma, k };
+        }
+        out.push(q);
+      }
+      return out;
+    };
+    const extraL = rs.slice(0, 2).flatMap(q => mirrored(left, -q.m)), extraR = ls.slice(0, 2).flatMap(q => mirrored(right, -q.m));
+    ls.push(...extraL); rs.push(...extraR);
+    for (const l of ls) for (const r of rs) for (const t of ts) for (const b of bs) {
+      const q = [meet(l, t), meet(r, t), meet(r, b), meet(l, b)];
+      if (!q.every(p => Number.isFinite(p[0] + p[1])) || q[1][0] - q[0][0] < width * 0.1 || q[2][0] - q[3][0] < width * 0.1 || q[3][1] - q[0][1] < height * 0.1) continue;
+      const mid = [0, 1].map(k => (q[0][k] + q[1][k] + q[2][k] + q[3][k]) / 4);
+      const edges = q.map((p, i) => support(p, q[(i + 1) % 4], mid));
+      // The side cushions lean inwards about equally.
+      tries.push({ q, score: edges.reduce((a, v) => a + v, 0) - 8 * Math.max(0, Math.abs(l.m + r.m) - 0.06) - 8 * Math.max(0, Math.abs(t.m) - 0.02) });
+    }
+    if (!tries.length) return null;
+    tries.sort((a, b) => b.score - a.score);
+    for (const t of tries.slice(0, 8)) { const cam = S.calibrate(t.q, width, height); t.score -= cam ? Math.min(2, 60 * cam.error / width) : 2; }
+    const outer = tries.slice(0, 8).sort((a, b) => b.score - a.score)[0].q;
     // The cloth also covers the cushion tops, so step in to the noses.
-    const { W, L, CUSHION: C } = TABLE;
-    const H = S.homography([[-C, L + C], [W + C, L + C], [W + C, -C], [-C, -C]], outer);
+    const { W, L } = TABLE, SIDE = 62, FAR = 75, NEAR = 59;   // cushion widths as they appear, measured on real footage
+    const H = S.homography([[-SIDE, L + FAR], [W + SIDE, L + FAR], [W + SIDE, -NEAR], [-SIDE, -NEAR]], outer);
     if (!H) return null;
     const corners = [[0, L], [W, L], [W, 0], [0, 0]].map(([x, y]) => S.applyH(H, x, y));
     const sane = corners.every(([x, y]) => x > -width * 0.2 && x < width * 1.2 && y > -height * 0.2 && y < height * 1.2)
       && corners[1][0] - corners[0][0] > width * 0.1 && corners[3][1] - corners[0][1] > height * 0.1;
-    return sane ? useBaulkLine(img, snapToNoses(img, corners)) : null;
+    return sane ? useBaulkLine(img, snapToNoses(img, corners, isCloth), isCloth) : null;
   }
 
   // Brightness at a point of the picture, between pixels.
@@ -132,65 +210,70 @@
     };
   }
 
-  // The baulk line as it appears in the picture: a thin bright line across the cloth.
-  function baulkLine(cam, luma, end) {
-    const { W, L, BAULK } = TABLE, y = end === 'far' ? L - BAULK : BAULK, pts = [], N = 120;
-    for (let n = 0; n < N; n++) {
-      const x = 40 + (W - 80) * n / (N - 1), [u, v] = cam.project(x, y, 0);
-      const reach = Math.abs(cam.project(x, y - 100, 0)[1] - v), side = 2.2 * cam.width / 1157;
-      let best = 0, at = 0;
-      const ridge = d => luma(u, v + d) - Math.max(luma(u, v + d - side), luma(u, v + d + side));
-      for (let d = -reach; d <= reach; d += 0.25) { const g = ridge(d); if (g > best) { best = g; at = d; } }
-      if (best < 1.5) continue;
-      let a = 0, b = 0;                                          // middle of the line's width
-      for (let d = at - side * 0.7; d <= at + side * 0.7; d += 0.25) { const g = Math.max(0, ridge(d)); a += g * d; b += g; }
-      pts.push([u, v + a / b]);
+  // Lines across the table that could be the baulk line (a thin bright line) or a cushion
+  // nose (where the picture turns brighter going outwards, with cloth on both sides).
+  // Looks up to `reach` pixels either side of base(t), t = 0..1 from left to right.
+  function crossLines(luma, isCloth, base, reach, k, kind) {
+    const N = 60, at = [], rows = [], out = [];
+    for (let n = 0; n < N; n++) at.push(base(0.08 + 0.84 * n / (N - 1)));
+    const side = 2.2 * k, up = kind === 'far' ? -1 : 1;
+    const strength = kind === 'baulk'
+      ? (u, v) => luma(u, v) - Math.max(luma(u, v - side), luma(u, v + side))
+      : (u, v) => luma(u, v + up * 0.8 * k) - luma(u, v - up * 0.8 * k);
+    for (let d = -reach; d <= reach; d += 0.5 * k) {
+      const g = [];
+      for (const [u, v] of at) if (isCloth(u, v + d - 2.5 * k) && isCloth(u, v + d + 2.5 * k)) g.push(strength(u, v + d));
+      g.sort((a, b) => a - b);
+      rows.push({ d, g: g.length < N * 0.2 ? 0 : g[g.length >> 1] * Math.min(1, g.length / N * 2) });
     }
-    const line = robustLine(pts, 0.6);
-    return line && line.support * pts.length > N * 0.45 ? { ...line, count: line.support * pts.length } : null;
+    const peaks = rows.filter((r, i) => r.g > 1.2 && r.g >= (rows[i - 1]?.g ?? 0) && r.g > (rows[i + 1]?.g ?? 0)).sort((a, b) => b.g - a.g);
+    for (const p of peaks.slice(0, 6)) {
+      const pts = [];
+      for (const [u, v] of at) {
+        let best = 0, top = 0;
+        for (let d = -3 * k; d <= 3 * k; d += 0.25 * k) { const g = strength(u, v + p.d + d); if (g > best) { best = g; top = d; } }
+        if (best < 1) continue;
+        let a = 0, b = 0;                                          // middle of the line or step
+        for (let d = top - 1.5 * k; d <= top + 1.5 * k; d += 0.25 * k) { const g = Math.max(0, strength(u, v + p.d + d)); a += g * d; b += g; }
+        const y = v + p.d + a / b;
+        if (isCloth(u, y - 2.5 * k) && isCloth(u, y + 2.5 * k)) pts.push([u, y]);
+      }
+      const line = robustLine(pts, 0.7 * k);
+      if (line && line.support * pts.length >= N * 0.15 && Math.abs(line.m) < 0.05 && !out.some(o => Math.abs(o.m * at[30][0] + o.c - line.m * at[30][0] - line.c) < 1.5 * k)) out.push({ ...line, g: p.g * Math.min(1, line.support * pts.length / N * 2) });
+      if (out.length > 3) break;
+    }
+    return out;
   }
 
-  // The baulk line and the side cushions are the clearest lines on the table. With the
-  // far cushion they predict where the near one must be, which tells its nose from the
-  // line where the cloth meets the wood. All five lines then settle the camera together.
-  function useBaulkLine(img, corners) {
-    const { W, L, NOSE, BAULK } = TABLE, luma = lumaOf(img), cam = S.calibrate(corners, img.width, img.height);
+  // The baulk line, the side cushions and the cushion at the bottom of the picture are
+  // the clearest lines on the table. Together they fix the camera, and so the place of
+  // the far cushion, which is small and often shaded or hidden. An end cushion is only
+  // used if it lies where the other lines say it should; otherwise it is worked out.
+  function useBaulkLine(img, corners, isCloth) {
+    const { W, L, NOSE, BAULK } = TABLE, luma = lumaOf(img), cam = S.calibrate(corners, img.width, img.height), k = img.width / 1157;
     if (!cam) return corners;
-    const seen = ['far', 'near'].map(end => ({ end, line: baulkLine(cam, luma, end) })).filter(b => b.line).sort((a, b) => b.line.count - a.line.count)[0];
-    if (!seen) return corners;
-    const through = (p, q, flat) => { const [a, b] = flat ? [p, q] : [[p[1], p[0]], [q[1], q[0]]], m = (b[1] - a[1]) / (b[0] - a[0]); return { m, c: a[1] - m * a[0], flat }; };
-    const [fl, fr, nr, nl] = corners, yb = seen.end === 'far' ? L - BAULK : BAULK;
-    const left = { from: [0, 0, NOSE], to: [0, L, NOSE], ...through(nl, fl, false) }, right = { from: [W, 0, NOSE], to: [W, L, NOSE], ...through(nr, fr, false) };
-    const far = { from: [0, L, NOSE], to: [W, L, NOSE], ...through(fl, fr, true) }, baulk = { from: [0, yb, 0], to: [W, yb, 0], m: seen.line.m, c: seen.line.c, flat: true };
-    const guess = S.fitLines(cam, [left, right, far, baulk]);
-    if (!guess) return corners;
-    // Brightness step along the near cushion, averaged over its length, at each distance.
-    const steps = [], LO = -28, HI = 70;
-    for (let y = LO - 10; y <= HI + 10; y += 2) {
-      const g = [];
-      for (let n = 0; n < 60; n++) {
-        const [u, v] = guess.project(W * (0.1 + 0.8 * n / 59), y, NOSE);
-        g.push(luma(u, v + 0.8) - luma(u, v - 0.8));
-      }
-      g.sort((a, b) => a - b);
-      steps.push({ y, g: g[g.length >> 1] });
+    const [fl, fr, nr, nl] = corners;
+    const through = (p, q) => { const m = (q[0] - p[0]) / (q[1] - p[1]); return { m, c: p[0] - m * p[1], flat: false }; };
+    const left = { from: [0, 0, NOSE], to: [0, L, NOSE], ...through(nl, fl) }, right = { from: [W, 0, NOSE], to: [W, L, NOSE], ...through(nr, fr) };
+    const cross = (y, z) => ({ from: [0, y, z], to: [W, y, z], flat: true });
+    const baulks = [L - BAULK, BAULK].flatMap(y => crossLines(luma, isCloth, t => cam.project(t * W, y, 0), Math.abs(cam.project(W / 2, y + 420, 0)[1] - cam.project(W / 2, y, 0)[1]), k, 'baulk').map(l => ({ ...cross(y, 0), ...l })));
+    if (!baulks.length) return corners;
+    const ends = [['far', L], ['near', 0]].map(([kind, y]) => [...crossLines(luma, isCloth, t => cam.project(t * W, y, NOSE), 45 * k, k, kind).map(l => ({ ...cross(y, NOSE), ...l })), null]);
+    const clearest = ends.map(list => Math.max(8, ...list.map(l => l ? l.g : 0))), bold = Math.max(...baulks.map(b => b.g));
+    let best = null;
+    for (const b of baulks) for (const f of ends[0]) for (const n of ends[1]) {
+      if (!f && !n) continue;
+      const lines = [left, right, b, f, n].filter(Boolean), fit = S.fitLines(cam, lines);
+      if (!fit) continue;
+      const cost = fit.error / k + (f ? 0.3 * (1 - f.g / clearest[0]) : 0.8) + (n ? 0.6 * (1 - n.g / clearest[1]) : 0.8) + 0.5 * (1 - b.g / bold);
+      if (!best || cost < best.cost) best = { cost, fit };
     }
-    // The nose is the first clear step coming down the table; the wood starts about
-    // 55 mm further on and is often the stronger of the two.
-    const peaks = steps.filter((s, i) => s.y >= LO && s.y <= HI && s.g >= (steps[i - 1]?.g ?? 0) && s.g >= (steps[i + 1]?.g ?? 0));
-    const top = Math.max(0, ...peaks.map(p => p.g)), near = peaks.filter(p => p.g > 2 && p.g > 0.35 * top).pop();
-    const lines = [left, right, far, baulk];
-    if (near) {
-      const a = guess.project(W * 0.1, near.y, NOSE), b = guess.project(W * 0.9, near.y, NOSE);
-      lines.push({ from: [0, 0, NOSE], to: [W, 0, NOSE], ...through(a, b, true) });
-    }
-    const fit = S.fitLines(guess, lines);
-    return fit ? [[0, L], [W, L], [W, 0], [0, 0]].map(([x, y]) => fit.project(x, y, NOSE)) : corners;
+    return best && best.fit.error < 3 * k ? [[0, L], [W, L], [W, 0], [0, 0]].map(([x, y]) => best.fit.project(x, y, NOSE)) : corners;
   }
 
   // Moves each side of the outline onto the cushion nose. Going outwards, the nose is
   // where the picture turns brighter: dark cushion face or plain cloth, then lit top.
-  function snapToNoses(img, corners) {
+  function snapToNoses(img, corners, isCloth) {
     const { width, height } = img, { W, L, NOSE } = TABLE, luma = lumaOf(img);
     for (let round = 0; round < 2; round++) {
       const cam = S.calibrate(corners, width, height);
@@ -206,7 +289,7 @@
           base.push(flat ? [p[0], p[1]] : [p[1], p[0]]);
           if (!flat && Math.abs(t - 0.5) < 0.06) continue;             // middle pocket
           const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, dx = (q[0] - p[0]) / len, dy = (q[1] - p[1]) / len;
-          const reach = Math.max(4, len * 1.5), prof = [];
+          const reach = Math.max(4 * width / 1157, len * 1.5), prof = [];
           for (let d = -reach; d <= reach; d += 0.25) prof.push(luma(p[0] + dx * (d + 0.6), p[1] + dy * (d + 0.6)) - luma(p[0] + dx * (d - 0.6), p[1] + dy * (d - 0.6)));
           let k = 0;
           prof.forEach((g, i) => { if (g > prof[k]) k = i; });
@@ -215,12 +298,15 @@
           let a = 0, b = 0;
           for (let i = Math.max(0, k - 5); i <= Math.min(prof.length - 1, k + 5); i++) { const g = Math.max(0, prof[i]); a += g * i; b += g; }
           const d = -reach + 0.25 * a / b, u = p[0] + dx * d, v = p[1] + dy * d;
+          // The cushion top is cloth; the wood, the crowd or a player is not.
+          const on = Math.max(1, len * 0.5);
+          if (!isCloth(u + dx * on, v + dy * on)) continue;
           pts.push(flat ? [u, v] : [v, u]);
         }
-        const old = robustLine(base, 1), line = pts.length >= 30 && robustLine(pts, 1);
+        const old = robustLine(base, 1), line = pts.length >= 20 && robustLine(pts, 1);
         // Keep the old line unless most of the edge agrees on the new one.
         const agree = line ? pts.filter(([x, y]) => Math.abs(line.m * x + line.c - y) < 1).length : 0;
-        return agree >= 30 && agree > pts.length * 0.5 ? line : old;
+        return agree >= 20 && agree > pts.length * 0.5 ? line : old;
       });
       if (sides.some(l => !l)) return corners;
       const [far, right, near, left] = sides;

@@ -5,6 +5,13 @@
   const $ = id => document.getElementById(id);
   const photo = $('photo'), table = $('table'), pc = photo.getContext('2d'), tc = table.getContext('2d');
   const overlay = $('overlay');
+  // Lines over the picture stay on or off until the button is pressed.
+  let lines = true;
+  function setLines(on) {
+    lines = on;
+    $('lines').textContent = on ? 'Hide table lines' : 'Show table lines';
+    drawPhoto(); drawOverlay();
+  }
   let ink = pc;                 // the canvas that lines are being drawn on
   const FILL = { red: '#c4161c', white: '#f5f1e3', yellow: '#f0c419', green: '#0c5a45', brown: '#7a431d', blue: '#1f57c3', pink: '#ee8fa5', black: '#17181b' };
   const NAMES = Object.keys(FILL);
@@ -26,7 +33,7 @@
     Object.assign(state, { source: c, img: g.getImageData(0, 0, c.width, c.height), balls: [], picked: null, edited: false, name });
     photo.width = c.width; photo.height = c.height;
     $('stage').classList.add('loaded');
-    $('linesRow').hidden = false;
+    $('lines').hidden = false;
     const seen = S.findTable(state.img), found = seen && (S.repairCorners(seen, state.view, c.width) || seen);
     state.corners = found || [[0.33, 0.12], [0.67, 0.12], [0.8, 0.88], [0.2, 0.88]].map(([x, y]) => [x * c.width, y * c.height]);
     recalibrate();
@@ -34,7 +41,7 @@
       state.baulk = S.findBaulk(state.img, state.cam).end;
       detect();
     } else {
-      $('lines').checked = true;   // the corner handles are needed now
+      setLines(true);   // the corner handles are needed now
       draw();
       say('I could not find the table. Drag the four corner handles to where the cushion edges meet, then choose Detect again.');
     }
@@ -113,7 +120,7 @@
   function drawPhoto() {
     if (!state.source) return;
     pc.drawImage(state.source, 0, 0);
-    if (!state.cam || !$('lines').checked) return;
+    if (!state.cam || !lines) return;
     const s = px();
     drawMarks(pc, s);
     for (const [x, y] of state.corners) {
@@ -124,27 +131,27 @@
     if (drag && drag.corner !== undefined) magnify(...state.corners[drag.corner], s);
   }
 
-  // The same lines over the playing video. Nothing is drawn while another camera is on,
-  // unless the corners are being placed by hand.
+  // The same lines over the playing video. They stay when the picture cuts to
+  // another camera; only the rings go, because the balls are not there then.
   function drawOverlay() {
     const g = overlay.getContext('2d'), scale = window.devicePixelRatio || 1, w = Math.round(overlay.clientWidth * scale), h = Math.round(overlay.clientHeight * scale);
     if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, w, h);
-    const show = (state.live || state.placing) && state.cam && $('lines').checked && !$('lines').disabled;
+    const show = state.cam && lines && !$('lines').disabled;
     $('handles').hidden = !show;
     if (!show) return;
     [...$('handles').children].forEach((b, i) => { b.style.left = 100 * state.corners[i][0] / photo.width + '%'; b.style.top = 100 * state.corners[i][1] / photo.height + '%'; });
     g.setTransform(w / photo.width, 0, 0, h / photo.height, 0, 0);
     const s = photo.width / (overlay.clientWidth || photo.width);
-    drawMarks(g, s);
+    drawMarks(g, s, state.live || state.placing);
     if (drag && drag.handle && state.frame && state.frame.videoWidth) magnify(...state.corners[drag.corner], s, state.frame, state.frame.videoWidth / photo.width);
   }
 
   // Table lines and a ring around each ball.
-  function drawMarks(g, s) {
+  function drawMarks(g, s, rings = true) {
     ink = g;
     drawLines(s);
-    for (const b of state.balls) {
+    if (rings) for (const b of state.balls) {
       ink.globalAlpha = b.hidden ? 0.45 : 1;
       const [u, v] = state.cam.project(b.x, b.y, R), r = state.cam.ballRadius(b.x, b.y);
       ink.beginPath(); ink.arc(u, v, r + s, 0, 7);
@@ -273,7 +280,7 @@
 
   function press(canvas, spot, e) {
     if (!state.cam || document.body.classList.contains('video')) return;
-    if (canvas === photo && $('lines').checked) {   // no dragging corners that cannot be seen
+    if (canvas === photo && lines) {   // no dragging corners that cannot be seen
       const p = pointer(photo, e), i = state.corners.findIndex(c => Math.hypot(c[0] - p[0], c[1] - p[1]) < 14 * px());
       if (i >= 0) {
         drag = { corner: i, dx: state.corners[i][0] - p[0], dy: state.corners[i][1] - p[1], moved: false };
@@ -395,7 +402,7 @@
   $('file').onchange = e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; };
   $('remove').onclick = removePicked;
   $('detect').onclick = detect;
-  $('lines').onchange = () => { drawPhoto(); drawOverlay(); };
+  $('lines').onclick = () => setLines(!lines);
   $('spots').onclick = calibrateFromSpots;
   $('unspot').onclick = clearCalibration;
   $('flip').onclick = () => { state.baulk = state.baulk === 'near' ? 'far' : 'near'; draw(); };
@@ -450,7 +457,7 @@
       if (!v || !v.videoWidth) return;
       const k = Math.min(1, 1280 / v.videoWidth), w = photo.width = Math.round(v.videoWidth * k), h = photo.height = Math.round(v.videoHeight * k);
       state.corners = [[0.33, 0.25], [0.67, 0.25], [0.8, 0.85], [0.2, 0.85]].map(([x, y]) => [x * w, y * h]);
-      state.placing = true; state.baulk = 'far'; $('lines').checked = true;
+      state.placing = true; state.baulk = 'far'; setLines(true);
       recalibrate(); drawTable(); syncButtons(); app.setFrame(v); drawOverlay();
     },
     forget() {
@@ -461,12 +468,12 @@
       document.body.classList.toggle('video', on);
       Object.assign(state, { balls: [], cam: null, picked: null, adding: null, shift: null, shiftFrom: '', view: null });
       state.live = state.placing = false; drag = null; $('handles').classList.remove('dragging');
-      $('linesRow').hidden = !on; $('lines').disabled = false; $('linesRow').title = '';
+      $('lines').hidden = !on; $('lines').disabled = false; $('lines').title = '';
       if (on) { state.name = name; state.source = null; $('stage').classList.remove('loaded'); }
       sizeTable(); syncButtons(); drawOverlay();
     },
     // Old browsers would capture the lines along with the video.
-    noLines() { $('lines').disabled = true; $('linesRow').title = 'Lines over the video need Chrome or Edge 132 or newer'; drawOverlay(); },
+    noLines() { $('lines').disabled = true; $('lines').title = 'Lines over the video need Chrome or Edge 132 or newer'; drawOverlay(); },
     // Off while the picture shows something other than the table that was found.
     setLive(on) { if (state.live !== on) { state.live = on; drawOverlay(); } },
     showTable({ balls, baulk, corners, shift, width, height }) {

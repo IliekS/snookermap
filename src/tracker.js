@@ -195,7 +195,7 @@
       if (Math.max(ends.near, ends.far) < 12) { const b = S.findBaulk(img, plain); if (b.sure) ends[b.end]++; }
       if (!memory) memory = {};
       // Quick looks only follow what changes. Check everything once the table is quiet.
-      if (unchecked && (now - changed > QUIET || (now - checked > CHECK && !rolling))) memory.pixels = null;
+      if ((unchecked && now - changed > QUIET) || (now - checked > CHECK && !rolling)) memory.pixels = null;
       const baulk = ends.far >= ends.near ? 'far' : 'near', found = S.detect(img, plain, memory);
       if (found.error) return other();
       hue = found.hue;

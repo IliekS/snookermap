@@ -30,8 +30,6 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 20px; pa
 #palette button { width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 2px solid var(--line); }
 #palette button[aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } .map { max-width: 380px; width: 100%; margin: 0 auto; } }
-#linesRow { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 10px; cursor: pointer; }
-#linesRow[hidden] { display: none; }
 #link { display: flex; gap: 8px; flex: 1 1 340px; max-width: 560px; }
 #url { flex: 1; min-width: 0; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; }
 #url:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -45,7 +43,6 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 20px; pa
 #handles button::after { content: ""; position: absolute; inset: 8px; border: 1.5px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000; }
 #handles button:active { cursor: grabbing; }
 #handles[hidden] { display: none !important; }
-#linesRow:has(:disabled) { opacity: .6; cursor: default; }
 /* The player is captured, so it keeps the exact shape of the video. Capturing it without
    the lines drawn on top needs it isolated, and the lines kept outside it. */
 .video #player { display: block; isolation: isolate; width: 100%; aspect-ratio: 16 / 9; background: #000; }

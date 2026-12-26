@@ -15,7 +15,7 @@ Balls move on the table as they roll on screen, except while the broadcast shows
 
 The table position is worked out once per video and then stays fixed, because the main camera does not move. If the outline is off, drag its four corners over the video (or focus one and use the arrow keys; Shift moves further). Pausing makes this easier. Corners set by hand are kept until you open another link or choose **Find table again**. If no table is found, choose **Set corners by hand**.
 
-**Show lines** turns the table lines and ball rings over the video on or off. They disappear while another camera is showing. Over a video this needs Chrome or Edge 132 or newer, which can capture the player without the lines on top.
+**Show table lines / Hide table lines** turns the table lines and ball rings on or off. The table lines stay until you hide them, even while another camera is showing; only the ball rings go away then. Over a video this needs Chrome or Edge 132 or newer, which can capture the player without the lines on top.
 
 ## From a screenshot
 
@@ -44,6 +44,7 @@ Clear it before switching to another broadcast.
 ## Tests
 
 - `node test/real.js` scores detection on the real broadcast stills in `screenshots/`, against `labels.json` (ball centres in pixels, labelled by eye). Add `tune`, `check`, `fresh` or `cushion` or `rack` to run one group.
+- `node test/table.js` checks that the table is found in the same place in small or dark pictures and when a player or caption covers part of it.
 - `node test/calibration.js` calibrates on one still and measures how far colours are from their spots in others from the same broadcast.
 - `node test/video.js` checks that frames in a row become one steady table.
 - `node test/accuracy.js` measures position error in millimetres on synthetic frames, where the truth is known exactly.
